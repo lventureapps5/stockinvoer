@@ -17,12 +17,12 @@
    je per toestel in via het tandwiel (⚙). Zo staan ze nergens online.
    ====================================================================== */
 var CONFIG = {
-  APP_VERSION: "1.0.0",
+  APP_VERSION: "1.0.1",
 
   /* --- Opslag op het toestel ---------------------------------------- */
   STORAGE_PREFIX: "stockinvoer.",     // localStorage: stockinvoer.settings
   DB_NAME: "stockinvoer",             // IndexedDB
-  // De cache van de service worker heet "stockinvoer-v1" (zie sw.js).
+  // De cache van de service worker heet "stockinvoer-v2" (zie sw.js).
 
   /* --- Gegevens ophalen --------------------------------------------- */
   REFRESH_MINUTES: 10,                // zo vaak haalt de app de gegevens vanzelf opnieuw op
@@ -40,7 +40,8 @@ var CONFIG = {
   // Vast, niet instelbaar: Enter = bevestig, ↑ ↓ = kies, Delete = lijn verwijderen.
 
   /* --- Initialen ---------------------------------------------------- */
-  INITIALEN: ["AD", "DV", "GV", "JV", "LVH", "MB", "MC", "MD", "SV"],
+  INITIALEN: ["SV", "MB"],                                    // altijd zichtbaar
+  INITIALEN_ANDERE: ["AD", "DV", "GV", "JV", "LVH", "MC", "MD"],  // pas na "Andere…"
   INITIALEN_PATROON: "^[A-Z]{2,4}$",  // ook voor "Andere"
 
   /* --- Producttype: vaste prefixen gaan vóór FOLIE ALLES ------------- */
@@ -465,7 +466,10 @@ var CONFIG = {
     ssccPrefix: CONFIG.SSCC_PREFIX, initialenPatroon: CONFIG.INITIALEN_PATROON
   };
   var INIT_RE = new RegExp(CONFIG.INITIALEN_PATROON);
-  var INITIALEN = (Array.isArray(CONFIG.INITIALEN) ? CONFIG.INITIALEN : []).filter(function (x) { return INIT_RE.test(String(x)); });
+  function initLijst(x) { return (Array.isArray(x) ? x : []).filter(function (s) { return INIT_RE.test(String(s)); }); }
+  var INIT_VAST = initLijst(CONFIG.INITIALEN), INIT_ANDERE = initLijst(CONFIG.INITIALEN_ANDERE);
+  var INITIALEN = INIT_VAST;   // de knoppen die nu zichtbaar zijn; "Andere…" staat op index INITIALEN.length
+  function toonAndere(aan) { INITIALEN = aan ? INIT_VAST.concat(INIT_ANDERE) : INIT_VAST; }
 
   /* ------------------------------------------------------------------
      Instellingen van dit toestel: localStorage. Eigen sleutelnaam.
@@ -900,7 +904,10 @@ var CONFIG = {
     var t = inp.value.trim().toUpperCase();
     var a = el('button', 'init' + (S.sel.init === INITIALEN.length ? ' sel' : ''), 'Andere' + (t ? ': ' + t : '…'));
     a.type = 'button'; a.id = 'bAndere';
-    a.addEventListener('click', function () { S.sel.init = INITIALEN.length; renderInit(); keepFocus(); });
+    a.addEventListener('click', function () {
+      if (INITIALEN === INIT_VAST && INIT_ANDERE.length) { klapAndereOpen(); return; }
+      S.sel.init = INITIALEN.length; renderInit(); keepFocus();
+    });
     box.appendChild(a);
     $('initInfo').textContent = '';
     if (!REF) $('initInfo').textContent = GEEN_DATA_TEKST;
@@ -916,10 +923,18 @@ var CONFIG = {
     lijst.forEach(function (w) { ul.appendChild(el('li', w.kleur || '', w.tekst)); });
   }
 
+  // "Andere…" toont eerst de overige initialen; vrij typen blijft mogelijk.
+  function klapAndereOpen() {
+    toonAndere(true);
+    S.sel.init = INIT_VAST.length;   // eerste van de overige
+    renderInit(); keepFocus();
+  }
+
   function kiesInitialen() {
     var ini;
     if (S.sel.init >= INITIALEN.length) {
       ini = inp.value.trim().toUpperCase();
+      if (!ini && INITIALEN === INIT_VAST && INIT_ANDERE.length) { klapAndereOpen(); return; }
       if (!ini) { fout('Initialen?', 'Typ je initialen: 2 tot 4 letters.'); return; }
       if (!INIT_RE.test(ini)) { fout('Initialen ongeldig', 'Initialen: 2 tot 4 hoofdletters.'); return; }
     } else ini = INITIALEN[S.sel.init];
@@ -1456,6 +1471,7 @@ var CONFIG = {
   function naarInit() {
     S.resultaat = null;
     inp.value = '';
+    toonAndere(INIT_ANDERE.indexOf(settings.initialen) >= 0);   // vorige meter zichtbaar en geselecteerd
     var i = INITIALEN.indexOf(settings.initialen);
     if (i >= 0) S.sel.init = i;
     else if (settings.initialen && INIT_RE.test(settings.initialen)) { S.sel.init = INITIALEN.length; inp.value = settings.initialen; }
