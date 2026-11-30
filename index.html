@@ -1,0 +1,2105 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<!-- interactive-widget: een schermtoetsenbord maakt de pagina lager, zodat het invoerveld en de knoppen zichtbaar blijven. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Stockinvoer</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+
+<script>
+/* ======================================================================
+   CONFIGURATIE – alle instelbare waarden staan hier samen.
+   Het adres van het script en de schrijfsleutel staan hier NIET. Die vul
+   je per toestel in via het tandwiel (⚙). Zo staan ze nergens online.
+   ====================================================================== */
+var CONFIG = {
+  APP_VERSION: "1.0.0",
+
+  /* --- Opslag op het toestel ---------------------------------------- */
+  STORAGE_PREFIX: "stockinvoer.",     // localStorage: stockinvoer.settings
+  DB_NAME: "stockinvoer",             // IndexedDB
+  // De cache van de service worker heet "stockinvoer-v1" (zie sw.js).
+
+  /* --- Gegevens ophalen --------------------------------------------- */
+  REFRESH_MINUTES: 10,                // zo vaak haalt de app de gegevens vanzelf opnieuw op
+  STALE_MINUTES: 60,                  // ouder: tijdstip rechtsboven oranje
+  FETCH_TIMEOUT_MS: 30000,            // ping en refresh
+  BOOK_TIMEOUT_MS: 60000,             // book (script wacht soms op de vergrendeling)
+  RETRY_MIN_MS: 5000,                 // eerste wachttijd na een mislukte poging
+  RETRY_MAX_MS: 60000,                // langste wachttijd tussen twee pogingen
+
+  /* --- Toetsen (vergeleken met key, code en keyCode; zie ⚙ > Toetstest) --- */
+  KEYS_VERVERS:  ["F1"],
+  KEYS_LIJN:     ["F2"],              // lijn bewaren / lijn toevoegen / nieuwe pallet
+  KEYS_BOEK:     ["F4"],
+  KEYS_ANNULEER: ["F8"],              // nooit Esc: Esc sluit de app op de Keyence
+  // Vast, niet instelbaar: Enter = bevestig, ↑ ↓ = kies, Delete = lijn verwijderen.
+
+  /* --- Initialen ---------------------------------------------------- */
+  INITIALEN: ["AD", "DV", "GV", "JV", "LVH", "MB", "MC", "MD", "SV"],
+  INITIALEN_PATROON: "^[A-Z]{2,4}$",  // ook voor "Andere"
+
+  /* --- Producttype: vaste prefixen gaan vóór FOLIE ALLES ------------- */
+  PREFIXEN: {
+    FO: { type: "folie" },
+    FK: { type: "folie" },
+    DS: { type: "aantal", eenheid: "dozen" },
+    DI: { type: "aantal", eenheid: "displays" },
+    KA: { type: "aantal", eenheid: "stuks" },
+    KF: { type: "aantal", eenheid: "stuks" }
+  },
+  EENHEID_STANDAARD: "stuks",         // aantal-product zonder vaste prefix
+
+  /* --- Zoeken ------------------------------------------------------- */
+  MIN_CHARS: 2,                       // vanaf zoveel tekens zoekt de app
+  MAX_TREFFERS: 50,                   // meer treffers: typ verder
+
+  /* --- Grenzen (gelijk houden met LIMIETEN in apps-script/Code.gs) --- */
+  DIAMETER_MIN_EXCL: 11,              // cm; strikt groter (kern = straal 55 mm = 11 cm)
+  DIAMETER_MAX: 100,                  // cm; hoogstens
+  DIAMETER_DECIMALEN: 2,
+  MAX_DIAMETERS: 10,                  // per lijn in de Sheet (L..U)
+  MAX_DIAMETERS_INVOER: 50,           // per invoer; meer dan 10 = automatisch extra lijnen
+  PRINTMETERS_MAX: 200000,
+  AANTAL_MAX: 10000000,
+  OPMERKING_MAX: 200,
+  MAX_LIJNEN: 30,
+
+  /* --- Berekening --------------------------------------------------- */
+  KERN_STRAAL_MM: 55,
+  AFWIJKING_MAX: 0.005,               // Sheet vs app: meer dan 0,5 % = oranje
+
+  /* --- Palletnummer en SSCC ----------------------------------------- */
+  SSCC_PREFIX: "154199802502",
+  SHORT_CODE_FROM: 14,                // cijfers 14..17 vet in de volledige SSCC
+  SHORT_CODE_LEN: 4,
+  RESERVE_WAARSCHUWING: 200,          // waarschuw als er minder nummers over zijn
+
+  /* --- Gedrag (zelfde betekenis als Palletscan) ---------------------- */
+  // false: het invoerveld krijgt geen focus. De toetsen van het toestel en de
+  // scanner worden op paginaniveau opgevangen. Zo opent Android nooit een
+  // schermtoetsenbord (Keyence met Transmission type = KeyEvent).
+  FOCUS_INPUT: false,
+  // "none": geen schermtoetsenbord. "text": het invoerveld houdt een actief
+  // toetsenbord (smartphone). De ⌨-knop wisselt en wordt per toestel onthouden.
+  INPUT_MODE: "none",
+  SOUND: true,
+  SOUND_VOLUME: 0.8,                  // 0 tot 1
+  VIBRATE: true
+};
+</script>
+
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: Roboto, "Segoe UI", system-ui, sans-serif; font-weight: 700;
+    background: #000; color: #fff;
+    display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden;
+    -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  }
+  button { font: inherit; color: inherit; border: 0; cursor: pointer; }
+  mark { background: #ffd500; color: #000; border-radius: 2px; padding: 0 1px; }
+
+  /* Bovenbalk: stap + versheid van de gegevens */
+  #top { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; background: #1a1a1a; }
+  #state { flex: 1 1 auto; min-width: 0; font-size: clamp(14px, 4.4vw, 30px); font-weight: 900; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #fresh { flex: 0 0 auto; font-size: clamp(15px, 4.8vw, 30px); font-weight: 900; padding: 1px 10px; border-radius: 6px; background: #0a8f2e; color: #fff; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #fresh.stale { background: #ff9800; color: #000; }
+  #fresh.none { background: #d00000; color: #fff; }
+  #net { flex: 0 0 auto; font-size: clamp(12px, 3.8vw, 20px); font-weight: 500; padding: 2px 8px; background: #1a1a1a; color: #bdbdbd; border-bottom: 2px solid #444; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #net.bad { background: #ff9800; color: #000; font-weight: 700; }
+
+  /* Hoofdvlak: één scherm tegelijk */
+  #main { flex: 1 1 auto; min-height: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; }
+  .scr { display: none; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 6px 8px 10px; }
+  .scr.on { display: block; }
+  .scr > * { max-width: 980px; margin-left: auto; margin-right: auto; }
+  body[data-scr=res] #main { background: #ffd500; color: #000; }
+  .titel { font-size: min(10vw, 7vh, 64px); font-weight: 900; line-height: 1.05; text-align: center; margin: 4px auto 8px; }
+  .uitleg { font-size: clamp(13px, 4vw, 22px); font-weight: 500; color: #bdbdbd; text-align: center; margin-top: 8px; }
+  .uitleg b { color: #fff; }
+  .leeg { padding: 20px 8px; text-align: center; font-size: clamp(16px, 5vw, 30px); font-weight: 900; color: #bdbdbd; }
+  .leeg small { display: block; font-size: clamp(13px, 4vw, 22px); font-weight: 500; margin-top: 6px; }
+
+  /* Waarschuwingen en meldingen */
+  .warn { list-style: none; margin-top: 6px; }
+  .warn:empty { display: none; }
+  .warn li { background: #ff9800; color: #000; padding: 4px 8px; border-radius: 6px; margin-top: 4px; font-size: clamp(13px, 4vw, 20px); font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
+  .warn li.rood { background: #d00000; color: #fff; }
+  .warn li.grijs { background: #333; color: #fff; }
+  .banner { padding: 6px 8px; border-radius: 6px; margin-bottom: 6px; font-size: clamp(14px, 4.2vw, 22px); font-weight: 900; line-height: 1.2; overflow-wrap: anywhere; }
+  .banner:empty { display: none; }
+  .banner.oranje { background: #ff9800; color: #000; }
+  .banner.rood { background: #d00000; color: #fff; }
+  .banner.grijs { background: #333; color: #fff; }
+
+  /* Initialen */
+  .initknoppen { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  button.init { min-height: clamp(54px, 13vw, 90px); border-radius: 8px; background: #fff; color: #000; font-size: clamp(22px, 7vw, 44px); font-weight: 900; line-height: 1.05; padding: 2px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button.init.sel { background: #ffd500; box-shadow: inset 0 0 0 4px #000; }
+  button#bAndere { grid-column: 1 / -1; font-size: clamp(18px, 5.5vw, 34px); }
+
+  /* Productkop (keuze, hoeveelheid) */
+  .prodkop { background: #1a1a1a; border-radius: 8px; padding: 6px 8px; }
+  .prodkop .naam { font-size: clamp(18px, 5.6vw, 32px); font-weight: 900; line-height: 1.1; overflow-wrap: anywhere; }
+  .prodkop .meta { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; font-size: clamp(12px, 3.8vw, 20px); font-weight: 500; color: #bdbdbd; margin-top: 2px; }
+  .tag { display: inline-block; background: #fff; color: #000; font-weight: 900; padding: 0 6px; border-radius: 4px; letter-spacing: .02em; }
+  .tag.g { background: #ff9800; }
+  .tag.h { background: #4cd964; }
+  .tag.deel { background: #333; color: #fff; }
+  .tag.twijfel { background: #ff9800; }
+
+  /* Zoeken */
+  #prodKop { font-size: clamp(12px, 3.7vw, 20px); font-weight: 500; color: #bdbdbd; padding: 0 0 4px; }
+  .treffer { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding: 6px 8px; border-top: 1px solid #222; align-items: center; cursor: pointer; }
+  .treffer .naam { font-size: clamp(16px, 4.8vw, 26px); font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; }
+  .treffer .klant { grid-column: 1; font-size: clamp(12px, 3.7vw, 20px); font-weight: 500; color: #bdbdbd; overflow-wrap: anywhere; }
+  .treffer .type { grid-column: 2; grid-row: 1 / 3; font-size: clamp(12px, 3.6vw, 20px); }
+  .treffer.sel { background: #262626; box-shadow: inset 4px 0 0 #ffd500, inset 0 0 0 2px #ffd500; }
+  .meer { padding: 10px 8px; color: #ff9800; font-weight: 700; font-size: clamp(13px, 4vw, 22px); }
+
+  /* Soort lijn */
+  .keuzes { display: grid; gap: 8px; margin-top: 8px; }
+  button.keuze { min-height: clamp(58px, 15vw, 96px); border-radius: 8px; background: #fff; color: #000; font-size: clamp(18px, 5.6vw, 36px); font-weight: 900; text-align: left; padding: 4px 12px; line-height: 1.1; }
+  button.keuze .nr { display: inline-block; min-width: 1.5em; color: #666; }
+  button.keuze small { display: block; font-size: clamp(12px, 3.6vw, 20px); font-weight: 500; color: #333; margin-left: 1.5em; }
+  button.keuze.sel { background: #ffd500; box-shadow: inset 0 0 0 4px #000; }
+
+  /* Hoeveelheid */
+  .voorstel { margin-top: 6px; padding: 4px 8px; border-radius: 6px; background: #333; font-size: clamp(13px, 4vw, 20px); font-weight: 700; line-height: 1.2; }
+  .voorstel:empty { display: none; }
+  .velden { display: grid; gap: 6px; margin-top: 6px; }
+  .veld { border: 2px solid #444; border-radius: 8px; padding: 3px 8px 5px; cursor: pointer; }
+  .veld .lbl { font-size: clamp(12px, 3.7vw, 19px); font-weight: 700; color: #bdbdbd; }
+  .veld .waarde { font-size: clamp(18px, 5.6vw, 32px); font-weight: 900; min-height: 1.2em; line-height: 1.2; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .veld .waarde .ph { color: #6a6a6a; font-weight: 500; font-size: .8em; }
+  .veld.actief { border-color: #ffd500; background: #1a1a1a; }
+  .veld.actief .lbl { color: #ffd500; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .chip { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 40px; background: #fff; color: #000; border-radius: 6px; padding: 0 9px; font-weight: 900; cursor: pointer; }   /* groot genoeg om op te tikken */
+  .chip.typen { background: transparent; color: #ffd500; border: 2px dashed #ffd500; cursor: default; }
+  .calc { margin-top: 6px; background: #1a1a1a; border-radius: 8px; padding: 5px 8px; font-variant-numeric: tabular-nums; }
+  .calc:empty { display: none; }
+  .calc .rollen { display: flex; flex-wrap: wrap; gap: 0 14px; font-size: clamp(12px, 3.7vw, 19px); font-weight: 500; color: #bdbdbd; }
+  .calc .rollen b { color: #fff; }
+  .calc .tot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; font-size: clamp(18px, 5.6vw, 32px); font-weight: 900; margin-top: 2px; }
+  .calc .tot .stuks { color: #ffd500; }
+  .info { display: flex; flex-wrap: wrap; gap: 0 14px; margin-top: 4px; font-size: clamp(12px, 3.6vw, 18px); font-weight: 500; color: #bdbdbd; }
+  .info:empty { display: none; }
+  .info b { color: #fff; }
+
+  /* Lijnen van de pallet */
+  #lijnenKop { font-size: clamp(12px, 3.7vw, 20px); font-weight: 500; color: #bdbdbd; padding: 0 0 4px; }
+  .lijn { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 8px; padding: 6px 8px; border-top: 1px solid #222; align-items: center; cursor: pointer; }
+  .lijn .nr { grid-row: 1 / 4; align-self: center; min-width: 1.8em; text-align: center; padding: 3px 4px; border-radius: 6px; background: #ffd500; color: #000; font-size: clamp(16px, 5vw, 28px); font-weight: 900; }
+  .lijn .naam { font-size: clamp(16px, 4.8vw, 26px); font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; }
+  .lijn .meta { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: clamp(12px, 3.7vw, 19px); font-weight: 500; color: #bdbdbd; }
+  .lijn .hv { grid-column: 2; font-size: clamp(13px, 4vw, 21px); font-weight: 700; color: #fff; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .lijn .acties { grid-column: 3; grid-row: 1 / 4; display: flex; flex-direction: column; gap: 4px; }
+  .lijn .acties button { min-height: 44px; border-radius: 6px; background: #333; color: #fff; font-size: clamp(12px, 3.5vw, 17px); padding: 2px 8px; }
+  .lijn .acties button.weg { background: #5a0000; }
+  .lijn.sel { background: #262626; box-shadow: inset 4px 0 0 #ffd500, inset 0 0 0 2px #ffd500; }
+
+  /* Resultaat: het palletnummer groot, zelfde stijl als Palletscan */
+  #scrRes { text-align: center; }
+  #palnr { font-size: min(36vw, 24vh, 300px); font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; margin-top: 4px; }
+  #ssccfull { font-size: clamp(14px, 4.4vw, 30px); font-weight: 500; margin-top: 4px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #ssccfull b { font-weight: 900; text-decoration: underline; text-underline-offset: 0.15em; }
+  #hint { font-size: clamp(16px, 5.4vw, 34px); font-weight: 900; margin-top: 6px; }
+  #resHerhaald { font-size: clamp(13px, 4vw, 20px); font-weight: 700; margin-top: 4px; }
+  #resHerhaald:empty { display: none; }
+  .reslijnen { text-align: left; margin-top: 8px; }
+  .reslijn { padding: 5px 4px; border-top: 1px solid rgba(0, 0, 0, .25); }
+  .reslijn .naam { font-size: clamp(14px, 4.4vw, 24px); font-weight: 900; overflow-wrap: anywhere; }
+  .reslijn .w { display: flex; flex-wrap: wrap; gap: 0 12px; font-size: clamp(12px, 3.8vw, 20px); font-weight: 500; font-variant-numeric: tabular-nums; }
+  .reslijn .w b { font-weight: 900; }
+  #scrRes .warn { text-align: left; }
+
+  /* Bevestiging / fout over het hoofdvlak (Palletscan) */
+  #flash { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 6px; pointer-events: none; z-index: 2; }
+  #flash.ok { display: flex; background: #0a8f2e; color: #fff; }
+  #flash.err { display: flex; background: #d00000; color: #fff; }
+  #flash.info { display: flex; background: #424242; color: #fff; }
+  #flashicon { font-size: min(15vw, 14vh, 120px); line-height: 1; font-weight: 900; }
+  #flashtitle { font-size: min(9.5vw, 9vh, 76px); font-weight: 900; line-height: 1.08; overflow-wrap: anywhere; }
+  #flashsub { font-size: clamp(15px, 5vw, 34px); font-weight: 700; margin-top: 6px; line-height: 1.15; overflow-wrap: anywhere; }
+
+  /* Invoerregel: één actief veld tegelijk */
+  #f { flex: 0 0 auto; display: flex; align-items: stretch; background: #000; border-top: 2px solid #444; }
+  #inlbl { flex: 0 0 auto; max-width: 38%; align-self: center; padding: 0 0 0 8px; font-size: clamp(12px, 3.6vw, 18px); font-weight: 900; color: #ffd500; line-height: 1.1; overflow: hidden; text-overflow: ellipsis; }
+  #inlbl:empty { display: none; }
+  #in { flex: 1 1 auto; min-width: 0; font: inherit; font-size: clamp(18px, 6vw, 34px); padding: 4px 8px; background: #000; color: #fff; border: 0; outline: 0; caret-color: #ffd500; border-radius: 0; }
+  #in::placeholder { color: #8a8a8a; font-weight: 500; }
+  #kbd { flex: 0 0 auto; font-size: clamp(18px, 6vw, 34px); padding: 0 12px; background: #333; }
+  #kbd.on { background: #ffd500; color: #000; }
+  body[data-scr=keuze] #f, body[data-scr=lijnen] #f, body[data-scr=boek] #f, body[data-scr=res] #f { display: none; }
+
+  /* Actieknoppen */
+  #actions { flex: 0 0 auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 4px; background: #000; }
+  #actions button { min-height: clamp(56px, 15vw, 96px); border-radius: 8px; background: #fff; color: #000; font-size: clamp(13px, 3.8vw, 26px); font-weight: 900; line-height: 1.05; padding: 2px; overflow: hidden; overflow-wrap: anywhere; }
+  #actions button .k { display: block; font-size: clamp(20px, 6.4vw, 44px); }
+  #actions button:active { background: #ffd500; }
+  #actions #bBoek { background: #b8f0c6; }
+  #actions #bAnnuleer { background: #bdbdbd; }
+  /* Ook F4 en F8 (eigen kleur via id): uitgeschakeld = grijs, anders lijkt de knop actief. */
+  #actions button.off, #actions #bBoek.off, #actions #bAnnuleer.off { background: #333; color: #8a8a8a; }
+
+  /* Voet */
+  #foot { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px; background: #1a1a1a; color: #bdbdbd; font-size: clamp(12px, 3.6vw, 18px); font-weight: 500; }
+  #footinfo { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #gear { font-size: clamp(22px, 7vw, 34px); padding: 0 8px; background: transparent; color: #fff; line-height: 1.2; }
+
+  /* Vraag: Enter = Ja, F8 = Nee */
+  #confirm { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(0, 0, 0, .82); z-index: 8; padding: 12px; }
+  #confirm.on { display: flex; }
+  #confirm .box { background: #fff; color: #000; border-radius: 10px; padding: 12px; width: 100%; max-width: 620px; }
+  #confirmTitle { font-size: clamp(20px, 6.4vw, 36px); font-weight: 900; line-height: 1.1; }
+  #confirmText { font-size: clamp(15px, 4.6vw, 24px); font-weight: 500; margin-top: 8px; line-height: 1.25; overflow-wrap: anywhere; white-space: pre-line; }
+  #confirm .knoppen { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 14px; }
+  #confirm .knoppen button { min-height: clamp(56px, 14vw, 84px); border-radius: 8px; font-size: clamp(16px, 5vw, 28px); font-weight: 900; line-height: 1.05; padding: 2px; }
+  #confirm .knoppen button .k { display: block; font-size: clamp(13px, 3.8vw, 20px); font-weight: 700; }
+  #cJa { background: #0a8f2e; color: #fff; }
+  #cJa.gevaar { background: #d00000; }
+  #cNee { background: #bdbdbd; color: #000; }
+
+  /* Liggend toestel met weinig hoogte: alles kleiner */
+  @media (orientation: landscape) and (max-height: 500px) {
+    #state { font-size: clamp(14px, 3vw, 24px); }
+    #fresh { font-size: clamp(13px, 2.8vw, 22px); }
+    #net { font-size: clamp(11px, 2.2vw, 16px); }
+    #in, #kbd { font-size: clamp(16px, 3.4vw, 24px); }
+    #actions button { min-height: 38px; font-size: clamp(11px, 2.2vw, 18px); }
+    #actions button .k { display: inline; font-size: inherit; margin-right: 4px; }
+    #palnr { font-size: min(18vw, 30vh); }
+    .titel { font-size: min(6vw, 12vh); }
+    #flashtitle { font-size: min(5.6vw, 15vh); }
+    #flashicon { font-size: min(8vw, 16vh); }
+    #flashsub { font-size: clamp(13px, 2.8vw, 22px); }
+  }
+  /* Brede schermen (pc): initialen op één rij waar het past */
+  @media (min-width: 900px) {
+    .initknoppen { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    button#bAndere { grid-column: auto / span 1; }
+    .velden { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .velden .veld.breed { grid-column: 1 / -1; }
+  }
+
+  /* Instellingen (Palletscan) */
+  #dlg { position: fixed; inset: 0; background: #fff; color: #000; overflow: auto; padding: 10px 12px 24px; font-weight: 500; font-size: 16px; -webkit-user-select: text; user-select: text; z-index: 10; }
+  #dlg[hidden] { display: none; }
+  #dlg h2 { font-size: 22px; font-weight: 900; margin-bottom: 8px; }
+  #dlg h3 { font-size: 16px; font-weight: 900; margin: 16px 0 4px; }
+  #dlg label { display: block; font-weight: 700; margin-top: 10px; }
+  #dlg input[type=text], #dlg input[type=number], #dlg textarea { width: 100%; font: inherit; font-size: 18px; padding: 8px; border: 2px solid #000; border-radius: 6px; background: #fff; color: #000; }
+  #dlg textarea { height: 140px; font-size: 13px; font-family: monospace; white-space: pre; }
+  #dlg small { display: block; color: #444; margin-top: 2px; }
+  #dlg .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  #dlg .row button { flex: 1 1 120px; min-height: 48px; border-radius: 8px; background: #000; color: #fff; font-weight: 900; font-size: 17px; padding: 4px 8px; }
+  #dlg .row button.sec { background: #e0e0e0; color: #000; }
+  #dlgmsg { margin-top: 10px; font-weight: 900; min-height: 1.3em; }
+  #dlgmsg.ok { color: #0a7a26; } #dlgmsg.bad { color: #c00000; }
+  #sGeboekt { list-style: none; font-size: 15px; }
+  #sGeboekt li { padding: 3px 0; border-top: 1px solid #ddd; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  #keytest { font-family: monospace; font-size: 15px; background: #eee; padding: 6px 8px; border-radius: 6px; }
+</style>
+</head>
+<body data-scr="init">
+
+<div id="top">
+  <div id="state">STOCKINVOER</div>
+  <div id="fresh" title="Tijdstip waarop de gegevens opgehaald zijn">—</div>
+</div>
+<div id="net">…</div>
+
+<div id="main">
+  <section class="scr" id="scrInit">
+    <div class="titel">WIE MEET?</div>
+    <div class="initknoppen" id="initKnoppen"></div>
+    <div class="uitleg" id="initInfo"></div>
+    <ul class="warn" id="initWarn"></ul>
+  </section>
+
+  <section class="scr" id="scrProd">
+    <div id="prodKop"></div>
+    <div id="treffers"></div>
+  </section>
+
+  <section class="scr" id="scrKeuze">
+    <div class="prodkop" id="keuzeKop"></div>
+    <ul class="warn" id="keuzeWarn"></ul>
+    <div class="keuzes" id="keuzes"></div>
+  </section>
+
+  <section class="scr" id="scrHoev">
+    <div class="prodkop" id="hoevKop"></div>
+    <div class="voorstel" id="voorstel"></div>
+    <div class="velden" id="velden"></div>
+    <div class="calc" id="calc"></div>
+    <div class="info" id="calcInfo"></div>
+    <ul class="warn" id="hoevWarn"></ul>
+  </section>
+
+  <section class="scr" id="scrLijnen">
+    <div class="banner" id="banner"></div>
+    <div id="lijnenKop"></div>
+    <div id="lijnen"></div>
+  </section>
+
+  <section class="scr" id="scrBoek">
+    <div class="titel" style="margin-top:12vh">BOEKEN…</div>
+    <div class="uitleg" id="boekInfo"></div>
+  </section>
+
+  <section class="scr" id="scrRes">
+    <div id="palnr"></div>
+    <div id="ssccfull"></div>
+    <div id="hint">Druk nu het palletlabel af</div>
+    <div id="resHerhaald"></div>
+    <ul class="warn" id="resWarn"></ul>
+    <div class="reslijnen" id="reslijnen"></div>
+  </section>
+
+  <div id="flash"><div id="flashicon"></div><div id="flashtitle"></div><div id="flashsub"></div></div>
+</div>
+
+<form id="f" autocomplete="off">
+  <label id="inlbl" for="in"></label>
+  <input id="in" type="text" inputmode="none" enterkeyhint="done" maxlength="80"
+         autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+         placeholder="" aria-label="Invoer">
+  <button type="button" id="kbd" aria-label="Schermtoetsenbord aan/uit">⌨</button>
+</form>
+
+<div id="actions">
+  <button type="button" id="bVervers"><span class="k">F1</span><span class="t">Ververs</span></button>
+  <button type="button" id="bLijn"><span class="k">F2</span><span class="t">Lijn toevoegen</span></button>
+  <button type="button" id="bBoek"><span class="k">F4</span><span class="t">Boek</span></button>
+  <button type="button" id="bAnnuleer"><span class="k">F8</span><span class="t">Annuleer</span></button>
+</div>
+
+<div id="foot">
+  <span id="footinfo"></span>
+  <button type="button" id="gear" aria-label="Instellingen">⚙</button>
+</div>
+
+<div id="confirm" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+  <div class="box">
+    <div id="confirmTitle"></div>
+    <div id="confirmText"></div>
+    <div class="knoppen">
+      <button type="button" id="cJa"><span class="k">Enter</span><span class="t">Ja</span></button>
+      <button type="button" id="cNee"><span class="k">F8</span><span class="t">Nee</span></button>
+    </div>
+  </div>
+</div>
+
+<div id="dlg" hidden>
+  <h2>Instellingen van dit toestel</h2>
+  <label for="sDev">Toestelnaam</label>
+  <input type="text" id="sDev" maxlength="20" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <small>Komt in Stockinvoer_Log, bv. HEFTRUCK1 of PC-KANTOOR.</small>
+
+  <label for="sKey">Schrijfsleutel</label>
+  <input type="text" id="sKey" maxlength="100" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <small>Dezelfde sleutel als STOCKINVOER_KEY in de Script Properties. Niet de sleutel van Stockzoeker.</small>
+
+  <label for="sUrl">Adres van het Stockinvoer-script</label>
+  <input type="text" id="sUrl" maxlength="300" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <small>Eindigt op /exec.</small>
+
+  <label for="sMin">Vanzelf verversen, elke … minuten</label>
+  <input type="number" id="sMin" min="1" max="1440" step="1">
+  <small>Alleen terwijl de app open staat en er verbinding is. Met F1 of de knop Ververs kan het altijd meteen.</small>
+
+  <div class="row">
+    <button type="button" id="sSave">Bewaren</button>
+    <button type="button" id="sTest" class="sec">Test verbinding</button>
+    <button type="button" id="sClose" class="sec">Sluiten</button>
+  </div>
+  <div id="dlgmsg"></div>
+
+  <h3>Gegevens op dit toestel</h3>
+  <div id="sData"></div>
+  <div class="row">
+    <button type="button" id="sFetch" class="sec">Nu ophalen</button>
+    <button type="button" id="sClear" class="sec">Gegevens wissen</button>
+  </div>
+
+  <h3>Laatste boekingen</h3>
+  <ul id="sGeboekt"></ul>
+
+  <h3>Boeking in opbouw</h3>
+  <textarea id="sDump" readonly></textarea>
+  <small>Reserve: kopieer deze tekst als boeken blijvend mislukt.</small>
+
+  <h3>Toetstest</h3>
+  <div id="keytest">Druk op een toets (bv. F1)…</div>
+  <small>Zet de waarde achter <b>key</b> of <b>code</b> in het configuratieblok bovenaan index.html.</small>
+</div>
+
+<script src="invoerlogic.js"></script>
+<script>
+(function () {
+  'use strict';
+  var L = window.InvoerLogic;
+  var $ = function (id) { return document.getElementById(id); };
+  if (!L) {
+    $('net').textContent = 'invoerlogic.js ontbreekt: de app kan niet starten';
+    $('net').className = 'bad';
+    return;
+  }
+
+  // Eén configuratie voor alle logica, opgebouwd uit het configuratieblok.
+  var LOGIC_CFG = {
+    diameterMinExcl: CONFIG.DIAMETER_MIN_EXCL, diameterMax: CONFIG.DIAMETER_MAX,
+    diameterDecimalen: CONFIG.DIAMETER_DECIMALEN, maxDiameters: CONFIG.MAX_DIAMETERS,
+    printmetersMax: CONFIG.PRINTMETERS_MAX, aantalMax: CONFIG.AANTAL_MAX,
+    opmerkingMax: CONFIG.OPMERKING_MAX, maxLijnen: CONFIG.MAX_LIJNEN,
+    prefixen: CONFIG.PREFIXEN, eenheidStandaard: CONFIG.EENHEID_STANDAARD,
+    kernStraalMm: CONFIG.KERN_STRAAL_MM, afwijkingMax: CONFIG.AFWIJKING_MAX,
+    ssccPrefix: CONFIG.SSCC_PREFIX, initialenPatroon: CONFIG.INITIALEN_PATROON
+  };
+  var INIT_RE = new RegExp(CONFIG.INITIALEN_PATROON);
+  var INITIALEN = (Array.isArray(CONFIG.INITIALEN) ? CONFIG.INITIALEN : []).filter(function (x) { return INIT_RE.test(String(x)); });
+
+  /* ------------------------------------------------------------------
+     Instellingen van dit toestel: localStorage. Eigen sleutelnaam.
+     ------------------------------------------------------------------ */
+  var SET_KEY = CONFIG.STORAGE_PREFIX + 'settings';
+  var settings = {};
+  try { settings = JSON.parse(localStorage.getItem(SET_KEY) || '{}'); } catch (e) { settings = {}; }
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) settings = {};
+  function saveSettings() { try { localStorage.setItem(SET_KEY, JSON.stringify(settings)); return true; } catch (e) { return false; } }
+  function cleanDev(s) { return String(s || '').replace(/[^A-Za-z0-9 ._-]/g, '').trim().slice(0, 20); }
+
+  // Willekeurige bytes voor de boekingsID en de standaard toestelnaam.
+  function rndBytes(n) {
+    var buf = new Uint8Array(n), i;
+    try { crypto.getRandomValues(buf); } catch (e) { for (i = 0; i < n; i++) buf[i] = Math.floor(Math.random() * 256); }
+    return buf;
+  }
+  function randomChars(n) {
+    var abc = 'abcdefghijklmnopqrstuvwxyz0123456789', out = '', buf = rndBytes(n);
+    for (var i = 0; i < n; i++) out += abc[buf[i] % abc.length];
+    return out;
+  }
+
+  (function initSettings() {
+    var changed = false;
+    try {
+      var p = new URLSearchParams(location.search);
+      if (cleanDev(p.get('toestel'))) { settings.dev = cleanDev(p.get('toestel')); changed = true; }
+    } catch (e) {}
+    if (!settings.dev) { settings.dev = 'T-' + randomChars(4).toUpperCase(); changed = true; }
+    if (changed) saveSettings();
+  })();
+
+  function endpoint() { return String(settings.url || '').trim(); }
+  function sleutel() { return String(settings.key || '').trim(); }
+  function refreshMs() { var m = Number(settings.min) || CONFIG.REFRESH_MINUTES; return Math.max(1, m) * 60000; }
+
+  /* ------------------------------------------------------------------
+     Opslag op het toestel: IndexedDB.
+     - boeking: de pallet in opbouw (één per toestel).
+     - geboekt: de laatste 20 resultaten.
+     - ref: de gegevens van de laatste verversing.
+     Elke schrijfbewerking wacht tot ze echt op schijf staat.
+     ------------------------------------------------------------------ */
+  var dbPromise = null;
+  function openDb() {
+    if (dbPromise) return dbPromise;
+    var p = new Promise(function (resolve, reject) {
+      var req;
+      try { req = indexedDB.open(CONFIG.DB_NAME, 1); } catch (e) { reject(e); return; }
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains('boeking')) db.createObjectStore('boeking', { keyPath: 'boekingsID' });
+        if (!db.objectStoreNames.contains('geboekt')) db.createObjectStore('geboekt', { keyPath: 'boekingsID' });
+        if (!db.objectStoreNames.contains('ref')) db.createObjectStore('ref', { keyPath: 'id' });
+      };
+      req.onsuccess = function () {
+        var db = req.result;
+        db.onversionchange = function () { db.close(); dbPromise = null; };
+        db.onclose = function () { dbPromise = null; };
+        resolve(db);
+      };
+      req.onerror = function () { reject(req.error || new Error('IndexedDB niet beschikbaar')); };
+      req.onblocked = function () { reject(new Error('IndexedDB geblokkeerd')); };
+    });
+    dbPromise = p;
+    p.catch(function () { if (dbPromise === p) dbPromise = null; });
+    return p;
+  }
+
+  // Voert "work" uit in één transactie; de belofte is pas vervuld als de transactie op schijf staat.
+  function tx(stores, mode, work) {
+    return openDb().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var t, result;
+        try {
+          try { t = db.transaction(stores, mode, { durability: 'strict' }); }
+          catch (e) { t = db.transaction(stores, mode); }
+          t.oncomplete = function () { resolve(result); };
+          t.onerror = function () { reject(t.error || new Error('opslagfout')); };
+          t.onabort = function () { reject(t.error || new Error('opslag afgebroken')); };
+          result = work(t);
+        } catch (e) { try { if (t) t.abort(); } catch (e2) {} reject(e); }
+      });
+    });
+  }
+
+  function leesAlles() {
+    return tx(['boeking', 'geboekt', 'ref'], 'readonly', function (t) {
+      var out = { boekingen: [], geboekt: [], ref: null };
+      t.objectStore('boeking').getAll().onsuccess = function (e) { out.boekingen = e.target.result || []; };
+      t.objectStore('geboekt').getAll().onsuccess = function (e) { out.geboekt = e.target.result || []; };
+      t.objectStore('ref').get('data').onsuccess = function (e) { out.ref = e.target.result || null; };
+      return out;
+    });
+  }
+  function bewaarBoekingRec(b) { return tx(['boeking'], 'readwrite', function (t) { t.objectStore('boeking').put(b); }); }
+  function wisBoekingRec(id) { return tx(['boeking'], 'readwrite', function (t) { t.objectStore('boeking').delete(id); }); }
+  // Resultaat bewaren en de boeking in opbouw wissen, in één transactie. Alleen de laatste 20 blijven.
+  function bewaarGeboektRec(rec) {
+    return tx(['boeking', 'geboekt'], 'readwrite', function (t) {
+      var g = t.objectStore('geboekt');
+      g.put(rec);
+      t.objectStore('boeking').delete(rec.boekingsID);
+      g.getAll().onsuccess = function (e) {
+        var all = (e.target.result || []).slice().sort(function (a, b) { return (b.tijd || 0) - (a.tijd || 0); });
+        all.slice(20).forEach(function (x) { g.delete(x.boekingsID); });
+      };
+    });
+  }
+  function bewaarRefRec(rec) { return tx(['ref'], 'readwrite', function (t) { t.objectStore('ref').put(rec); }); }
+  function wisRefRec() { return tx(['ref'], 'readwrite', function (t) { t.objectStore('ref').delete('data'); }); }
+
+  var storageOk = true;
+
+  // Een tweede venster van de app op hetzelfde toestel verwittigen.
+  var kanaal = null;
+  try { if ('BroadcastChannel' in window) { kanaal = new BroadcastChannel('stockinvoer'); kanaal.onmessage = function (e) { opBericht(e.data); }; } } catch (e) {}
+  function meld(soort) { try { if (kanaal) kanaal.postMessage(soort); } catch (e) {} }
+
+  /* ------------------------------------------------------------------
+     Gegevens van de verversing: producten, FOLIE ALLES, laminaat,
+     voorstellen "niet gebruikt" en de stand van de nummers.
+     ------------------------------------------------------------------ */
+  var REF = null;        // het bewaarde record { id:'data', fetchedAt, ... }
+  var PROD = [];         // klaargemaakt voor het zoeken
+  var CTX = null;        // voor de validatie
+  var REFCALC = null;    // voor de berekening
+  function zetRef(rec) {
+    if (!rec || !Array.isArray(rec.producten) || !rec.folie || typeof rec.folie !== 'object') {
+      REF = null; PROD = []; CTX = null; REFCALC = null; return;
+    }
+    REF = rec;
+    PROD = L.bereidProductenVoor(rec.producten, rec.folie, LOGIC_CFG);
+    var map = Object.create(null);
+    rec.producten.forEach(function (p) { if (p && typeof p.naam === 'string' && p.naam !== '') map[p.naam] = true; });
+    CTX = { producten: map, folie: rec.folie };
+    REFCALC = { folie: rec.folie, laminaat: Array.isArray(rec.laminaat) ? rec.laminaat : [] };
+  }
+  // Waarschuwingen van de verversing, plus een eigen controle op de resterende nummers.
+  function refWaarschuwingen() {
+    if (!REF) return [];
+    var out = (Array.isArray(REF.waarschuwingen) ? REF.waarschuwingen : []).filter(function (w) { return w && w.tekst; });
+    var n = REF.nummers || {};
+    var heeftSscc = out.some(function (w) { return /^sscc_lijst/.test(String(w.code || '')); });
+    if (!heeftSscc && typeof n.resterendLijst === 'number' && n.resterendLijst < CONFIG.RESERVE_WAARSCHUWING) {
+      out.push(n.resterendLijst <= 0
+        ? { code: 'sscc_lijst_ontbreekt', tekst: 'Label krijgt geen SSCC: breid SSCC verpakkingslijst uit (nu tot ' + n.lijstEinde + ').' }
+        : { code: 'sscc_lijst_bijna_op', tekst: 'Nog ' + n.resterendLijst + ' nummers in SSCC verpakkingslijst. Breid de lijst uit.' });
+    }
+    if (!out.some(function (w) { return w.code === 'reeks_bijna_op'; }) && typeof n.resterendReeks === 'number' && n.resterendReeks < CONFIG.RESERVE_WAARSCHUWING) {
+      out.push({ code: 'reeks_bijna_op', tekst: 'Nog ' + n.resterendReeks + ' palletnummers tot 9999. Daarna begint Pal NR opnieuw (zie README).' });
+    }
+    return out;
+  }
+
+  /* ------------------------------------------------------------------
+     Kleine hulpfuncties voor het scherm
+     ------------------------------------------------------------------ */
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  // Tekst met de zoekwoorden gemarkeerd (segmenten uit invoerlogic).
+  function markeerIn(node, text, terms) {
+    node.textContent = '';
+    L.markeer(String(text == null ? '' : text), terms || []).forEach(function (s) {
+      if (s.mark) node.appendChild(el('mark', '', s.tekst));
+      else node.appendChild(document.createTextNode(s.tekst));
+    });
+  }
+  function getal(x, minDec, maxDec) {
+    try { return Number(x).toLocaleString('nl-BE', { minimumFractionDigits: minDec, maximumFractionDigits: maxDec }); }
+    catch (e) { return String(Math.round(x * Math.pow(10, maxDec)) / Math.pow(10, maxDec)).replace('.', ','); }
+  }
+  function fmtM(x) { return typeof x === 'number' && isFinite(x) ? getal(x, 1, 1) : '—'; }
+  function fmtStuks(x) { return typeof x === 'number' && isFinite(x) ? getal(x, 0, 0) : '—'; }
+  function fmtVrij(x) { return typeof x === 'number' && isFinite(x) ? getal(x, 0, 3) : '—'; }
+  function fmtD(d) { return L.formatDiameterTekst(d, ','); }
+  // Waarde die de Sheet teruggeeft: getal, leeg of een foutcode zoals #N/A.
+  function fmtSheet(v, soort) {
+    if (typeof v === 'number') return soort === 'm' ? fmtM(v) : soort === 'stuks' ? fmtStuks(v) : fmtVrij(v);
+    if (v === '' || v == null) return '—';
+    return String(v);
+  }
+  function invulTekst(x) { return typeof x === 'number' && isFinite(x) ? String(x).replace('.', ',') : ''; }
+  function timeText(ts) {
+    try { return new Date(ts).toLocaleTimeString('nl-BE', { timeZone: 'Europe/Brussels', hour: '2-digit', minute: '2-digit', hour12: false }); }
+    catch (e) { return new Date(ts).toTimeString().slice(0, 5); }
+  }
+  function dateTimeText(ts) {
+    try { return new Date(ts).toLocaleString('nl-BE', { timeZone: 'Europe/Brussels', hour12: false }); }
+    catch (e) { return new Date(ts).toString(); }
+  }
+  // "09:12" vandaag, anders "gisteren 16:40" of "18/10 16:40" (Stockzoeker).
+  function freshText(ts) {
+    if (!ts) return 'GEEN DATA';
+    var d = new Date(ts), now = new Date();
+    if (d.toDateString() === now.toDateString()) return timeText(ts);
+    var y = new Date(now); y.setDate(now.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return 'gisteren ' + timeText(ts);
+    return d.getDate() + '/' + (d.getMonth() + 1) + ' ' + timeText(ts);
+  }
+  function keyLabel(list, fallback) { var k = (list && list[0]) || fallback; return k === 'Escape' ? 'Esc' : String(k); }
+  var K_VERVERS = keyLabel(CONFIG.KEYS_VERVERS, 'F1'), K_LIJN = keyLabel(CONFIG.KEYS_LIJN, 'F2');
+  var K_BOEK = keyLabel(CONFIG.KEYS_BOEK, 'F4'), K_ANNULEER = keyLabel(CONFIG.KEYS_ANNULEER, 'F8');
+  function kopie(x) { return JSON.parse(JSON.stringify(x)); }
+
+  // Volledige SSCC in klein, met de korte code (cijfers 14–17) vet en onderstreept.
+  function vulSscc(node, sscc) {
+    node.textContent = '';
+    if (!sscc) return;
+    sscc = String(sscc);
+    var from = Math.max(1, CONFIG.SHORT_CODE_FROM | 0) - 1, to = from + Math.max(1, CONFIG.SHORT_CODE_LEN | 0);
+    node.appendChild(document.createTextNode(sscc.slice(0, from)));
+    node.appendChild(el('b', '', sscc.slice(from, to)));
+    node.appendChild(document.createTextNode(sscc.slice(to)));
+  }
+
+  /* ------------------------------------------------------------------
+     Melding over het hoofdvlak, geluid en trillen (Palletscan)
+     ------------------------------------------------------------------ */
+  var flashTimer = null;
+  function flash(kind, title, sub, ms) {
+    clearTimeout(flashTimer);
+    $('flash').className = kind;
+    $('flashicon').textContent = kind === 'err' ? '✖' : kind === 'ok' ? '✔' : '';
+    $('flashtitle').textContent = title || '';
+    $('flashsub').textContent = sub || '';
+    if (ms) flashTimer = setTimeout(hideFlash, ms);
+  }
+  function hideFlash() { clearTimeout(flashTimer); $('flash').className = ''; }
+  // Fout: rood, blijft staan tot de volgende toets.
+  function fout(title, sub) { signal('err'); flash('err', title, sub || ''); }
+  function info(title, sub, ms) { flash('info', title, sub || '', ms || 2200); }
+
+  var actx = null;
+  function unlockAudio() {
+    if (!CONFIG.SOUND) return;
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      if (actx.state === 'suspended') actx.resume();
+    } catch (e) {}
+  }
+  function tone(freq, start, dur, type, vol) {
+    var o = actx.createOscillator(), g = actx.createGain(), t0 = actx.currentTime + start;
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(vol, t0);
+    g.gain.setValueAtTime(vol, t0 + dur * 0.7);
+    g.gain.linearRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(actx.destination);
+    o.start(t0); o.stop(t0 + dur + 0.02);
+  }
+  function signal(kind) {
+    if (CONFIG.SOUND) {
+      try {
+        unlockAudio();
+        var v = Math.max(0, Math.min(1, CONFIG.SOUND_VOLUME));
+        if (kind === 'ok') tone(1760, 0, 0.18, 'sine', v);                              // gelukt: één korte hoge toon
+        else if (kind === 'tik') tone(1175, 0, 0.06, 'sine', v * 0.6);                  // stap gezet: tikje
+        else { tone(392, 0, 0.25, 'square', v * 0.7); tone(294, 0.3, 0.45, 'square', v * 0.7); } // fout: twee lage tonen
+      } catch (e) {}
+    }
+    if (CONFIG.VIBRATE && navigator.vibrate) {
+      try { navigator.vibrate(kind === 'err' ? [300, 100, 300] : kind === 'ok' ? 80 : 30); } catch (e) {}
+    }
+  }
+
+  /* ------------------------------------------------------------------
+     Vraag met twee antwoorden: Enter = Ja, F8 = Nee.
+     Zolang de vraag openstaat, slikt de app alle andere toetsen.
+     ------------------------------------------------------------------ */
+  var vraagRij = [], vraagHuidig = null;
+  function vraag(titel, tekst, opts) {
+    return new Promise(function (resolve) {
+      vraagRij.push({ titel: titel, tekst: tekst || '', opts: opts || {}, resolve: resolve });
+      toonVraag();
+    });
+  }
+  function toonVraag() {
+    if (vraagHuidig || !vraagRij.length) return;
+    vraagHuidig = vraagRij.shift();
+    hideFlash();
+    $('confirmTitle').textContent = vraagHuidig.titel;
+    $('confirmText').textContent = vraagHuidig.tekst;
+    $('cJa').lastChild.textContent = vraagHuidig.opts.ja || 'Ja';
+    $('cNee').lastChild.textContent = vraagHuidig.opts.nee || 'Nee';
+    $('cJa').classList.toggle('gevaar', !!vraagHuidig.opts.gevaar);
+    $('confirm').className = 'on';
+  }
+  function beantwoord(ja) {
+    var v = vraagHuidig;
+    if (!v) return;
+    vraagHuidig = null;
+    $('confirm').className = '';
+    v.resolve(!!ja);
+    setTimeout(toonVraag, 0);
+  }
+
+  /* ------------------------------------------------------------------
+     Toestand
+     ------------------------------------------------------------------ */
+  var S = {
+    scr: 'init',
+    boeking: null,           // de pallet in opbouw, of null
+    sel: { init: 0, prod: 0, keuze: 0, lijnen: 0 },
+    zoek: null,              // laatste zoekresultaat
+    laatsteZoek: '',         // zoektekst, terug bij F8 vanuit "soort lijn"
+    resultaat: null,         // het geboekte resultaat op het scherm
+    sending: false,
+    vraagBoeken: false       // na herstel van de verbinding: vragen zodra het overzicht open is
+  };
+  var STAPPEN = { prod: 1, keuze: 1, hoev: 1, lijnen: 1, boek: 1 };
+  var inp = $('in'), dlgOpen = false, manualKeyboard = false;
+
+  // Codes waarbij het script zeker niets schreef: opnieuw versturen helpt pas na een aanpassing.
+  var DEFINITIEF = { unauthorized: 1, niet_ingesteld: 1, badsheet: 1, badheader: 1, nummers_op: 1, geen_sjabloonrij: 1, badaction: 1, badrequest: 1 };
+  // Fouten die het script pas geeft ná de herkenning van de boekingsID: dan is er zeker niets geboekt.
+  var NA_HERKENNING = { geweigerd: 1, nummers_op: 1, geen_sjabloonrij: 1 };
+  var ONZEKER_TEKST = 'Niet zeker of de boeking aankwam. Druk ' + K_BOEK + ' om opnieuw te versturen (zelfde boeking).';
+  var KLAAR_TEKST = 'Klaar om te boeken. Geen verbinding: druk ' + K_BOEK + ' zodra er wifi is.';
+  var GEEN_DATA_TEKST = 'Nog geen gegevens: druk ' + K_VERVERS + ' met verbinding, of open ⚙.';
+
+  // De velden per soort product, in volgorde.
+  function velden(lijn) { return lijn && lijn.type === 'folie' ? ['diam', 'pm', 'opm'] : ['aantal', 'opm']; }
+  function veldInfo(v, lijn) {
+    if (v === 'diam') return { lbl: 'Diameters onvolledige rollen (cm)', kort: 'Diameter', ph: 'diameter in cm + Enter', num: true, max: 60 };
+    if (v === 'pm') return { lbl: 'Printmeters volledige rollen (m)', kort: 'Printmeters', ph: 'meters + Enter (mag leeg)', num: true, max: 12 };
+    if (v === 'aantal') return { lbl: 'Aantal ' + ((lijn && lijn.eenheid) || CONFIG.EENHEID_STANDAARD), kort: 'Aantal', ph: 'aantal + Enter', num: true, max: 12 };
+    return { lbl: 'Opmerking (mag leeg)', kort: 'Opmerking', ph: 'tekst + Enter (mag leeg)', num: false, max: CONFIG.OPMERKING_MAX };
+  }
+  // Tekst van een veld zoals ze in het invoerveld komt bij het openen ervan.
+  function veldTekst(v, lijn) {
+    if (!lijn) return '';
+    if (v === 'pm') return invulTekst(lijn.printmeters);
+    if (v === 'aantal') return invulTekst(lijn.aantal);
+    if (v === 'opm') return lijn.opmerking || '';
+    return '';
+  }
+  function concept() { return S.boeking && S.boeking.concept; }
+  function vergrendeld() { return !!(S.boeking && S.boeking.status === 'verzonden'); }
+  function heeftInvoer() { return S.scr === 'init' || S.scr === 'prod' || S.scr === 'hoev'; }
+  function isGetalVeld() { var c = concept(); return S.scr === 'hoev' && c && veldInfo(c.veld, c.lijn).num; }
+
+  /* ------------------------------------------------------------------
+     De boeking bewaren: bij elke stap meteen, tijdens het typen na 300 ms.
+     ------------------------------------------------------------------ */
+  var saveTimer = null;
+  function bewaarNu() {
+    clearTimeout(saveTimer); saveTimer = null;
+    var b = S.boeking;
+    if (!b) return Promise.resolve();
+    if (S.scr === 'hoev' && b.concept) b.concept.tekst = inp.value;
+    b.gewijzigd = Date.now();
+    var rec;
+    try { rec = kopie(b); } catch (e) { return Promise.resolve(); }
+    return bewaarBoekingRec(rec).then(function () { storageOk = true; meld('boeking'); renderNet(); },
+                                      function () { storageOk = false; renderNet(); });
+  }
+  function bewaarStraks() { clearTimeout(saveTimer); saveTimer = setTimeout(bewaarNu, 300); }
+
+  /* ------------------------------------------------------------------
+     Schermen
+     ------------------------------------------------------------------ */
+  // stil = true: niet bewaren (de wijziging kwam net uit de opslag zelf).
+  function gaNaar(scr, stil) {
+    S.scr = scr;
+    document.body.setAttribute('data-scr', scr);
+    if (S.boeking && STAPPEN[scr]) S.boeking.stap = scr;
+    hideFlash();
+    if (!heeftInvoer() && document.activeElement === inp) inp.blur();
+    zetInvoer();
+    render();
+    if (S.boeking && !stil) bewaarNu();
+    if (scr === 'lijnen' && S.vraagBoeken) setTimeout(vraagBoeken, 0);
+    keepFocus();
+  }
+
+  // Label, hint, lengte en toetsenbord van het gedeelde invoerveld.
+  function zetInvoer() {
+    var lbl = '', ph = '', max = 80, c = concept();
+    if (S.scr === 'init') { lbl = 'Andere'; ph = 'initialen + Enter'; max = 4; }
+    else if (S.scr === 'prod') { lbl = 'Zoek'; ph = 'product of klant'; max = 80; }
+    else if (S.scr === 'hoev' && c) { var vi = veldInfo(c.veld, c.lijn); lbl = vi.kort; ph = vi.ph; max = vi.max; }
+    $('inlbl').textContent = lbl;
+    inp.placeholder = ph;
+    inp.maxLength = max;
+    applyInputMode();
+  }
+
+  function render() {
+    renderTop();
+    ['Init', 'Prod', 'Keuze', 'Hoev', 'Lijnen', 'Boek', 'Res'].forEach(function (n) {
+      $('scr' + n).classList.toggle('on', S.scr === n.toLowerCase());
+    });
+    if (S.scr === 'init') renderInit();
+    else if (S.scr === 'prod') renderProd();
+    else if (S.scr === 'keuze') renderKeuze();
+    else if (S.scr === 'hoev') renderHoev();
+    else if (S.scr === 'lijnen') renderLijnen();
+    else if (S.scr === 'boek') renderBoek();
+    else if (S.scr === 'res') renderRes();
+    renderActies();
+  }
+
+  function renderTop() {
+    var n = S.boeking ? S.boeking.lijnen.length : 0;
+    var st = {
+      init: 'NIEUWE PALLET', prod: 'PRODUCT KIEZEN', keuze: 'SOORT LIJN', hoev: 'HOEVEELHEID',
+      lijnen: 'PALLET · ' + n + (n === 1 ? ' LIJN' : ' LIJNEN'), boek: 'BOEKEN…', res: 'GEBOEKT'
+    }[S.scr] || 'STOCKINVOER';
+    $('state').textContent = st;
+    var fr = $('fresh'), at = REF ? REF.fetchedAt : 0;
+    fr.textContent = freshText(at);
+    fr.className = !at ? 'none' : (L.isStale(at, Date.now(), CONFIG.STALE_MINUTES * 60000) ? 'stale' : '');
+    $('footinfo').textContent = settings.dev + ' · v' + CONFIG.APP_VERSION + (REF ? ' · ' + PROD.length + ' producten' : '');
+    renderNet();
+  }
+
+  /* --- Initialen ---------------------------------------------------- */
+  function renderInit() {
+    var box = $('initKnoppen');
+    box.textContent = '';
+    INITIALEN.forEach(function (ini, i) {
+      var b = el('button', 'init' + (S.sel.init === i ? ' sel' : ''), ini);
+      b.type = 'button';
+      b.addEventListener('click', function () { S.sel.init = i; inp.value = ''; kiesInitialen(); });
+      box.appendChild(b);
+    });
+    var t = inp.value.trim().toUpperCase();
+    var a = el('button', 'init' + (S.sel.init === INITIALEN.length ? ' sel' : ''), 'Andere' + (t ? ': ' + t : '…'));
+    a.type = 'button'; a.id = 'bAndere';
+    a.addEventListener('click', function () { S.sel.init = INITIALEN.length; renderInit(); keepFocus(); });
+    box.appendChild(a);
+    $('initInfo').textContent = '';
+    if (!REF) $('initInfo').textContent = GEEN_DATA_TEKST;
+    else {
+      $('initInfo').appendChild(document.createTextNode('Kies wie meet, of typ andere initialen. '));
+      $('initInfo').appendChild(el('b', '', 'Enter'));
+      $('initInfo').appendChild(document.createTextNode(' = verder.'));
+    }
+    vulWarn($('initWarn'), refWaarschuwingen().map(function (w) { return { tekst: w.tekst }; }));
+  }
+  function vulWarn(ul, lijst) {
+    ul.textContent = '';
+    lijst.forEach(function (w) { ul.appendChild(el('li', w.kleur || '', w.tekst)); });
+  }
+
+  function kiesInitialen() {
+    var ini;
+    if (S.sel.init >= INITIALEN.length) {
+      ini = inp.value.trim().toUpperCase();
+      if (!ini) { fout('Initialen?', 'Typ je initialen: 2 tot 4 letters.'); return; }
+      if (!INIT_RE.test(ini)) { fout('Initialen ongeldig', 'Initialen: 2 tot 4 hoofdletters.'); return; }
+    } else ini = INITIALEN[S.sel.init];
+    startBoeking(ini);
+  }
+
+  function startBoeking(ini) {
+    if (!REF) { fout('Geen gegevens', GEEN_DATA_TEKST); return; }
+    if (S.boeking) { hervat(); return; }
+    var nu = Date.now();
+    settings.initialen = ini; saveSettings();
+    S.boeking = {
+      boekingsID: L.nieuwBoekingsID(nu, rndBytes), status: 'opbouw', aangemaakt: nu, gewijzigd: nu,
+      initialen: ini, toestel: settings.dev, stap: 'prod', lijnen: [], concept: null, pogingen: 0, laatsteFout: null
+    };
+    inp.value = ''; S.sel.prod = 0; S.laatsteZoek = '';
+    signal('tik');
+    gaNaar('prod');
+  }
+
+  /* --- Product zoeken ----------------------------------------------- */
+  function renderProd() {
+    var raw = inp.value;
+    var r = REF ? L.zoekProducten(PROD, raw, { max: CONFIG.MAX_TREFFERS, minTekens: CONFIG.MIN_CHARS })
+                : { terms: [], treffers: [], totaal: 0, teKort: true };
+    S.zoek = r;
+    if (S.sel.prod >= r.treffers.length) S.sel.prod = 0;
+    var n = S.boeking ? S.boeking.lijnen.length : 0;
+    $('prodKop').textContent = (S.boeking ? S.boeking.initialen + ' · ' : '') + 'lijn ' + (n + 1) + ' van deze pallet';
+    var list = $('treffers');
+    list.textContent = '';
+    if (!REF) { list.appendChild(leegBlok('Geen gegevens', GEEN_DATA_TEKST)); return; }
+    if (r.teKort) { list.appendChild(leegBlok('Zoek het product', 'Typ minstens ' + CONFIG.MIN_CHARS + ' letters van het product of de klant. Elk woord telt apart.')); return; }
+    if (!r.totaal) { list.appendChild(leegBlok('Niets gevonden', 'Geen product met "' + raw.trim() + '" erin. Alleen producten uit Odoo kunnen.')); return; }
+    r.treffers.forEach(function (p, i) {
+      var d = el('div', 'treffer' + (i === S.sel.prod ? ' sel' : ''));
+      var nm = el('div', 'naam'); markeerIn(nm, p.naam, r.terms); d.appendChild(nm);
+      var kl = el('div', 'klant'); markeerIn(kl, p.klant || 'klant onbekend', p.klant ? r.terms : []); d.appendChild(kl);
+      d.appendChild(typeBadge(p));
+      d.addEventListener('click', function () { S.sel.prod = i; kiesTreffer(i); });
+      list.appendChild(d);
+    });
+    if (r.totaal > r.treffers.length) list.appendChild(el('div', 'meer', '… nog ' + (r.totaal - r.treffers.length) + ' producten niet getoond. Typ meer letters.'));
+  }
+  function leegBlok(titel, sub) { var d = el('div', 'leeg', titel); d.appendChild(el('small', '', sub)); return d; }
+  function typeBadge(p) {
+    var t = el('div', 'type');
+    var tag = el('span', 'tag' + (p.twijfel ? ' twijfel' : ''), p.type === 'folie' ? (p.twijfel ? 'folie?' : 'folie') : p.eenheid);
+    t.appendChild(tag);
+    return t;
+  }
+
+  function kiesTreffer(i) {
+    var r = S.zoek;
+    if (!REF) { fout('Geen gegevens', GEEN_DATA_TEKST); return; }
+    if (!r || r.teKort) { fout('Typ verder', 'Typ minstens ' + CONFIG.MIN_CHARS + ' letters.'); return; }
+    var p = r.treffers[i];
+    if (!p) { fout('Geen product', 'Kies een product uit de lijst.'); return; }
+    S.laatsteZoek = inp.value;
+    S.boeking.concept = {
+      index: null, veld: null, tekst: '',
+      lijn: { product: p.naam, klant: p.klant, type: p.type, eenheid: p.eenheid, nietGebruikt: false, nieuw: false,
+              opmerking: '', diameters: [], printmeters: null, aantal: null, voorstel: null, bevestigd: [], rollen: [] }
+    };
+    inp.value = ''; S.sel.keuze = 0;
+    signal('tik');
+    gaNaar('keuze');
+  }
+
+  /* --- Soort lijn: gewoon / nieuw / niet gebruikt -------------------- */
+  function keuzes() {
+    var c = concept(), out = [
+      { k: 'gewoon', t: 'Gewoon', s: 'Gemeten of geteld, zonder vinkje.' },
+      { k: 'nieuw', t: 'Nieuw toegekomen', s: 'Kolom "Nieuw toegekomen" = WAAR.' }
+    ];
+    if (c && c.lijn.type === 'folie') out.push({ k: 'niet', t: 'Folie niet gebruikt', s: 'Stelt de waarden van de vernietigde pallet voor.' });
+    return out;
+  }
+  function vulProdKop(node, lijn) {
+    node.textContent = '';
+    node.appendChild(el('div', 'naam', lijn.product));
+    var m = el('div', 'meta');
+    m.appendChild(el('span', '', lijn.klant || 'klant onbekend'));
+    var pt = L.productType(lijn.product, REF ? REF.folie : {}, LOGIC_CFG);
+    m.appendChild(el('span', 'tag' + (pt.twijfel ? ' twijfel' : ''), lijn.type === 'folie' ? (pt.twijfel ? 'folie?' : 'folie') : lijn.eenheid));
+    if (lijn.nietGebruikt) m.appendChild(el('span', 'tag g', 'NIET GEBRUIKT'));
+    if (lijn.nieuw) m.appendChild(el('span', 'tag h', 'NIEUW'));
+    node.appendChild(m);
+  }
+  function renderKeuze() {
+    var c = concept();
+    if (!c) return;
+    vulProdKop($('keuzeKop'), c.lijn);
+    var pt = L.productType(c.lijn.product, REF ? REF.folie : {}, LOGIC_CFG);
+    vulWarn($('keuzeWarn'), pt.twijfel ? [{ tekst: 'Dit product staat niet in FOLIE ALLES. Er is geen afslag, dus geen aantal stuks.' }] : []);
+    var box = $('keuzes'), ks = keuzes();
+    if (S.sel.keuze >= ks.length) S.sel.keuze = 0;
+    box.textContent = '';
+    ks.forEach(function (k, i) {
+      var b = el('button', 'keuze' + (i === S.sel.keuze ? ' sel' : ''));
+      b.type = 'button';
+      b.appendChild(el('span', 'nr', String(i + 1)));
+      b.appendChild(document.createTextNode(k.t));
+      b.appendChild(el('small', '', k.s));
+      b.addEventListener('click', function () { S.sel.keuze = i; kiesKeuze(k.k); });
+      box.appendChild(b);
+    });
+  }
+
+  function kiesKeuze(k) {
+    var c = concept();
+    if (!c) return;
+    var l = c.lijn;
+    l.nietGebruikt = k === 'niet' && l.type === 'folie';
+    l.nieuw = k === 'nieuw';
+    l.voorstel = null;
+    var geenVoorstel = false;
+    if (l.nietGebruikt) {
+      var v = L.voorstelNietGebruikt(l.product, REF ? REF.nietGebruikt : null);
+      if (v) {
+        l.diameters = v.diameters.slice();
+        l.printmeters = v.printmeters;
+        l.voorstel = { pal: v.pal, palTekst: v.palTekst, datum: v.datum, kTekst: v.kTekst, parseFout: v.parseFout, rij: v.rij };
+      } else geenVoorstel = true;
+    }
+    c.veld = velden(l)[0];
+    inp.value = veldTekst(c.veld, l);
+    signal('tik');
+    gaNaar('hoev');
+    if (geenVoorstel) info('Geen voorstel gevonden', 'Meet de rollen.', 2500);
+  }
+
+  /* --- Hoeveelheid -------------------------------------------------- */
+  // De lijn zoals ze nu zou zijn, met wat in het invoerveld staat (voor de live berekening).
+  function voorlopigeLijn() {
+    var c = concept(), l = kopie(c.lijn), t = inp.value, p;
+    if (c.veld === 'diam' && t.trim()) { p = L.parseDiameters(t); if (p.ok) l.diameters = l.diameters.concat(p.diameters); }
+    else if (c.veld === 'pm') { p = L.parseGetal(t); l.printmeters = p.ok ? p.waarde : (p.code === 'leeg' ? null : l.printmeters); }
+    else if (c.veld === 'aantal') { p = L.parseGetal(t, { geheel: true }); l.aantal = p.ok ? p.waarde : (p.code === 'leeg' ? null : l.aantal); }
+    return l;
+  }
+
+  function renderHoev() {
+    var c = concept();
+    if (!c) return;
+    var l = c.lijn;
+    vulProdKop($('hoevKop'), l);
+
+    var vs = $('voorstel');
+    vs.textContent = '';
+    if (l.voorstel) {
+      vs.textContent = 'Voorstel uit pallet ' + l.voorstel.palTekst + ' van ' + (l.voorstel.datum || '?') + '. ' +
+        (l.voorstel.parseFout ? 'De diameters "' + l.voorstel.kTekst + '" konden niet gelezen worden. Meet de rollen.'
+                              : 'Pas aan of bewaar met ' + K_LIJN + '.');
+    } else if (l.nietGebruikt) vs.textContent = 'Geen voorstel gevonden. Meet de rollen.';
+
+    var box = $('velden');
+    box.textContent = '';
+    velden(l).forEach(function (v) {
+      var vi = veldInfo(v, l), actief = c.veld === v;
+      var d = el('div', 'veld' + (actief ? ' actief' : '') + (v === 'diam' || v === 'opm' ? ' breed' : ''));
+      d.id = { diam: 'vDiam', pm: 'vPm', aantal: 'vAantal', opm: 'vOpm' }[v];
+      d.appendChild(el('div', 'lbl', vi.lbl));
+      var w = el('div', 'waarde');
+      if (v === 'diam') {
+        var chips = el('div', 'chips');
+        l.diameters.forEach(function (dm, i) {
+          var ch = el('span', 'chip', fmtD(dm));
+          ch.title = 'Tik om te wijzigen';
+          ch.addEventListener('click', function (e) { e.stopPropagation(); wijzigChip(i); });
+          chips.appendChild(ch);
+        });
+        if (actief && inp.value) chips.appendChild(el('span', 'chip typen', inp.value));
+        if (!l.diameters.length && !(actief && inp.value)) chips.appendChild(el('span', 'ph', actief ? 'typ een diameter en druk Enter' : 'geen'));
+        w.appendChild(chips);
+      } else {
+        var txt = actief ? inp.value : veldTekst(v, l);
+        if (txt) w.textContent = txt;
+        else w.appendChild(el('span', 'ph', actief ? vi.ph : (v === 'opm' || v === 'pm' ? 'leeg' : '—')));
+      }
+      d.appendChild(w);
+      d.addEventListener('click', function () { wisselVeld(v); });
+      box.appendChild(d);
+    });
+
+    var calcBox = $('calc'), infoBox = $('calcInfo'), warn = [];
+    calcBox.textContent = ''; infoBox.textContent = '';
+    if (REFCALC) {
+      var r = L.bereken(voorlopigeLijn(), REFCALC, LOGIC_CFG);
+      if (r.type === 'folie') {
+        if (r.rollen.length) {
+          var ro = el('div', 'rollen');
+          r.rollen.forEach(function (x) {
+            var s = el('span', '');
+            s.appendChild(document.createTextNode(fmtD(x.d) + ' cm → '));
+            s.appendChild(el('b', '', x.m == null ? '?' : fmtM(x.m) + ' m'));
+            ro.appendChild(s);
+          });
+          calcBox.appendChild(ro);
+        }
+        var tot = el('div', 'tot');
+        tot.appendChild(el('span', '', 'Totaal ' + fmtM(r.totaalM) + ' m'));
+        tot.appendChild(el('span', 'stuks', fmtStuks(r.stuks) + ' stuks'));
+        calcBox.appendChild(tot);
+        var inf = r.info;
+        infoPaar(infoBox, 'Afslag', !inf.gevonden ? 'niet in FOLIE ALLES' : inf.afslag === '' || inf.afslag == null ? 'leeg' :
+          typeof inf.afslag === 'number' ? fmtVrij(inf.afslag) + ' mm' : '"' + inf.afslag + '"');
+        infoPaar(infoBox, 'Soort folie', inf.soort == null ? '—' : (String(inf.soort) || 'leeg'));
+        infoPaar(infoBox, 'Laminaatdikte', inf.dikte != null ? fmtVrij(inf.dikte) + ' mm' : 'niet gevonden');
+        infoPaar(infoBox, 'Banen', inf.banen != null ? fmtVrij(inf.banen) : 'geen getal');
+      } else {
+        var tot2 = el('div', 'tot');
+        tot2.appendChild(el('span', '', 'Totaal'));
+        tot2.appendChild(el('span', 'stuks', r.stuks == null ? '—' : fmtStuks(r.stuks) + ' ' + l.eenheid));
+        calcBox.appendChild(tot2);
+      }
+      r.waarschuwingen.forEach(function (x) {
+        var ok = x.bevestig && l.bevestigd.indexOf(x.code) >= 0;
+        warn.push({ tekst: (x.bevestig ? '⚠ ' : '') + x.tekst + (ok ? ' (bevestigd)' : '') });
+      });
+    }
+    if (l.diameters.length > CONFIG.MAX_DIAMETERS) {
+      warn.push({ kleur: 'grijs', tekst: 'Meer dan ' + CONFIG.MAX_DIAMETERS + ' diameters: bij het bewaren worden het ' + Math.ceil(l.diameters.length / CONFIG.MAX_DIAMETERS) + ' lijnen met hetzelfde palletnummer.' });
+    }
+    vulWarn($('hoevWarn'), warn);
+    // Eerst de waarschuwingen in beeld brengen, dan het actieve veld. Past niet alles, dan wint het veld.
+    var laatste = $('hoevWarn').lastElementChild;
+    if (laatste && laatste.scrollIntoView) { try { laatste.scrollIntoView({ block: 'nearest' }); } catch (e) {} }
+    var act = box.querySelector('.veld.actief');
+    if (act && act.scrollIntoView) { try { act.scrollIntoView({ block: 'nearest' }); } catch (e) {} }
+  }
+  function infoPaar(box, naam, waarde) {
+    var s = el('span', '');
+    s.appendChild(document.createTextNode(naam + ': '));
+    s.appendChild(el('b', '', waarde));
+    box.appendChild(s);
+  }
+
+  // Controle van één waarde met de gedeelde validatie: alleen fouten van dat veld tellen.
+  function veldFout(wijziging, veld) {
+    var c = concept();
+    if (!CTX || !c) return null;
+    var l = kopie(c.lijn);
+    for (var k in wijziging) if (Object.prototype.hasOwnProperty.call(wijziging, k)) l[k] = wijziging[k];
+    var r = L.valideerLijn(L.payloadLijn(l), CTX, LOGIC_CFG);
+    return !r.ok && r.veld === veld ? r.reden : null;
+  }
+  var PARSE_TEKST = {
+    pm: { geen_getal: 'Printmeters moeten een getal groter dan 0 zijn.', dubbelzinnig: 'Typ printmeters zonder punt of komma voor de duizendtallen.' },
+    aantal: { geen_geheel: 'Het aantal moet een geheel getal zijn, zonder punt of komma.', geen_getal: 'Het aantal moet een geheel getal groter dan 0 zijn.' }
+  };
+
+  // Neemt de tekst van het invoerveld over in het actieve veld. false = fout (al gemeld).
+  function neemVeldOver() {
+    var c = concept();
+    if (!c) return false;
+    var l = c.lijn, t = inp.value, p, r, i;
+    if (c.veld === 'diam') {
+      if (!t.trim()) return true;
+      p = L.parseDiameters(t);
+      if (!p.ok) { fout('Diameter ongeldig', 'Diameter "' + p.deel + '" is geen geldig getal.'); return false; }
+      if (l.diameters.length + p.diameters.length > CONFIG.MAX_DIAMETERS_INVOER) { fout('Te veel diameters', 'Hoogstens ' + CONFIG.MAX_DIAMETERS_INVOER + ' diameters per invoer.'); return false; }
+      for (i = 0; i < p.diameters.length; i++) {
+        r = veldFout({ diameters: [p.diameters[i]], printmeters: null, aantal: null }, 'diameters');
+        if (r) { fout('Diameter ' + fmtD(p.diameters[i]), r); return false; }
+      }
+      l.diameters = l.diameters.concat(p.diameters);
+      inp.value = '';
+      return true;
+    }
+    if (c.veld === 'pm' || c.veld === 'aantal') {
+      var naam = c.veld === 'pm' ? 'printmeters' : 'aantal';
+      p = L.parseGetal(t, { geheel: c.veld === 'aantal' });
+      if (!p.ok && p.code === 'leeg') { l[naam] = null; return true; }
+      if (!p.ok) { fout(c.veld === 'pm' ? 'Printmeters ongeldig' : 'Aantal ongeldig', (PARSE_TEKST[c.veld] || {})[p.code] || 'Geen geldig getal.'); return false; }
+      var wz = {}; wz[naam] = p.waarde;
+      if (c.veld === 'pm') wz.diameters = [];
+      r = veldFout(wz, naam);
+      if (r) { fout(c.veld === 'pm' ? 'Printmeters' : 'Aantal', r); return false; }
+      l[naam] = p.waarde;
+      return true;
+    }
+    // Opmerking
+    l.opmerking = L.schoonTekst(t);
+    r = veldFout({ opmerking: l.opmerking }, 'opmerking');
+    if (r) { fout('Opmerking', r); return false; }
+    return true;
+  }
+
+  function wisselVeld(v) {
+    var c = concept();
+    if (!c || S.scr !== 'hoev' || c.veld === v) return;
+    if (!neemVeldOver()) return;
+    c.veld = v;
+    inp.value = veldTekst(v, c.lijn);
+    zetInvoer(); renderHoev(); bewaarStraks(); keepFocus();
+  }
+  function wijzigChip(i) {
+    var c = concept();
+    if (!c) return;
+    if (c.veld !== 'diam') { if (!neemVeldOver()) return; c.veld = 'diam'; }
+    else if (inp.value.trim()) { if (!neemVeldOver()) return; }
+    var d = c.lijn.diameters.splice(i, 1)[0];
+    inp.value = d == null ? '' : fmtD(d);
+    zetInvoer(); renderHoev(); bewaarStraks(); keepFocus();
+  }
+  function verwijderLaatsteChip() {
+    var c = concept();
+    if (!c || !c.lijn.diameters.length) return;
+    c.lijn.diameters.pop();
+    renderHoev(); bewaarStraks();
+  }
+
+  function enterHoev() {
+    var c = concept();
+    if (!c) return;
+    // Diameter getypt: als bolletje toevoegen en in het veld blijven.
+    if (c.veld === 'diam' && inp.value.trim()) {
+      if (neemVeldOver()) { signal('tik'); renderHoev(); bewaarStraks(); }
+      return;
+    }
+    if (!neemVeldOver()) return;
+    var vs = velden(c.lijn), i = vs.indexOf(c.veld);
+    if (i >= vs.length - 1) { bewaarLijn(); return; }   // laatste veld: lijn bewaren
+    c.veld = vs[i + 1];
+    inp.value = veldTekst(c.veld, c.lijn);
+    zetInvoer(); renderHoev(); bewaarStraks();
+  }
+
+  // Bevestig de waarschuwingen één voor één. true = alles bevestigd.
+  function bevestigWaarschuwingen(lijn) {
+    if (!REFCALC) return Promise.resolve(true);
+    var open = L.bereken(lijn, REFCALC, LOGIC_CFG).waarschuwingen.filter(function (w) {
+      return w.bevestig && lijn.bevestigd.indexOf(w.code) < 0;
+    });
+    function volgende(i) {
+      if (i >= open.length) return Promise.resolve(true);
+      return vraag('Let op', open[i].tekst + '\n\nToch bewaren?', { ja: 'Bewaren', nee: 'Terug' }).then(function (ja) {
+        if (!ja) return false;
+        lijn.bevestigd.push(open[i].code);
+        return volgende(i + 1);
+      });
+    }
+    return volgende(0);
+  }
+
+  var VELD_VAN = { diameters: 'diam', printmeters: 'pm', aantal: 'aantal', opmerking: 'opm' };
+  var bezigBewaren = false;
+  function bewaarLijn() {
+    var c = concept();
+    if (!c || bezigBewaren) return;
+    if (!neemVeldOver()) return;
+    if (!CTX) { fout('Geen gegevens', GEEN_DATA_TEKST); return; }
+    var lijn = kopie(c.lijn);
+    delete lijn.deel; delete lijn.delen;
+    // Eerst de vaste regels (zelfde als het script), per deel van maximaal 10 diameters.
+    var delen = L.splitsLijn(lijn, CONFIG.MAX_DIAMETERS);
+    for (var i = 0; i < delen.length; i++) {
+      var r = L.valideerLijn(L.payloadLijn(delen[i]), CTX, LOGIC_CFG);
+      if (!r.ok) {
+        fout('Lijn niet bewaard', r.reden);
+        var v = VELD_VAN[r.veld];
+        if (v && velden(c.lijn).indexOf(v) >= 0 && v !== c.veld) { c.veld = v; inp.value = veldTekst(v, c.lijn); zetInvoer(); renderHoev(); }
+        return;
+      }
+    }
+    var b = S.boeking;
+    var aantalNa = b.lijnen.length - (c.index != null ? 1 : 0) + delen.length;
+    if (aantalNa > CONFIG.MAX_LIJNEN) { fout('Te veel lijnen', 'Te veel lijnen (hoogstens ' + CONFIG.MAX_LIJNEN + ').'); return; }
+    bezigBewaren = true;
+    bevestigWaarschuwingen(lijn).then(function (ok) {
+      bezigBewaren = false;
+      if (!ok || S.boeking !== b || concept() !== c) return;
+      c.lijn.bevestigd = lijn.bevestigd.slice();
+      var delen2 = L.splitsLijn(lijn, CONFIG.MAX_DIAMETERS);
+      var start = c.index != null ? c.index : b.lijnen.length;
+      if (c.index != null) Array.prototype.splice.apply(b.lijnen, [c.index, 1].concat(delen2));
+      else b.lijnen = b.lijnen.concat(delen2);
+      b.concept = null;
+      inp.value = '';
+      S.sel.lijnen = start;
+      signal('ok');
+      gaNaar('lijnen');
+      if (delen2.length > 1) info('Lijn verdeeld', 'Meer dan ' + CONFIG.MAX_DIAMETERS + ' diameters: verdeeld over ' + delen2.length + ' lijnen.', 3000);
+      else flash('ok', 'Lijn bewaard', '', 900);
+    }, function () { bezigBewaren = false; });
+  }
+
+  function heeftWaarden(l) {
+    return l.diameters.length > 0 || l.printmeters != null || l.aantal != null || !!l.opmerking || !!inp.value.trim();
+  }
+  function terugVanHoev() {
+    var c = concept();
+    if (!c) { gaNaar('lijnen'); return; }
+    if (c.index != null) {
+      var orig = S.boeking.lijnen[c.index];
+      var gewijzigd = JSON.stringify(c.lijn) !== JSON.stringify(orig) || inp.value !== veldTekst(c.veld, c.lijn);
+      var weg = function () { S.boeking.concept = null; inp.value = ''; gaNaar('lijnen'); };
+      if (!gewijzigd) { weg(); return; }
+      vraag('Wijzigingen niet bewaren?', 'De wijzigingen aan deze lijn gaan verloren.', { ja: 'Niet bewaren', nee: 'Terug', gevaar: true })
+        .then(function (ja) { if (ja && concept() === c) weg(); });
+      return;
+    }
+    var terug = function () {
+      var l = c.lijn;
+      l.diameters = []; l.printmeters = null; l.aantal = null; l.opmerking = ''; l.voorstel = null; l.bevestigd = [];
+      l.nietGebruikt = false; l.nieuw = false;
+      c.veld = null; inp.value = '';
+      gaNaar('keuze');
+    };
+    if (!heeftWaarden(c.lijn)) { terug(); return; }
+    vraag('Ingevulde waarden wissen?', 'Je gaat terug naar de keuze van de soort lijn. De waarden van deze lijn gaan verloren.', { ja: 'Wissen', nee: 'Terug', gevaar: true })
+      .then(function (ja) { if (ja && concept() === c) terug(); });
+  }
+
+  /* --- Lijnen van de pallet ----------------------------------------- */
+  function lijnHoeveelheid(l) {
+    if (l.type !== 'folie') return (l.aantal == null ? '—' : fmtStuks(l.aantal)) + ' ' + l.eenheid;
+    var parts = [];
+    if (l.diameters.length) parts.push(l.diameters.length + (l.diameters.length === 1 ? ' rol: ' : ' rollen: ') + l.diameters.map(fmtD).join(' · ') + ' cm');
+    if (l.printmeters != null) parts.push(fmtVrij(l.printmeters) + ' m volledige rollen');
+    var s = parts.join(' + ');
+    if (REFCALC) {
+      var r = L.bereken(l, REFCALC, LOGIC_CFG);
+      s += ' = ' + fmtM(r.totaalM) + ' m' + (r.stuks != null ? ' · ' + fmtStuks(r.stuks) + ' stuks' : '');
+    }
+    return s;
+  }
+  function renderLijnen() {
+    var b = S.boeking;
+    if (!b) return;
+    var ban = $('banner'), lf = b.laatsteFout;
+    ban.className = 'banner'; ban.textContent = '';
+    if (S.sending) { ban.className = 'banner grijs'; ban.textContent = 'Boeken…'; }
+    else if (b.status === 'verzonden') { ban.className = 'banner oranje'; ban.textContent = ONZEKER_TEKST + (lf && lf.reden ? ' (' + lf.reden + ')' : ''); }
+    else if (b.status === 'geweigerd') { ban.className = 'banner rood'; ban.textContent = 'Geweigerd: ' + ((lf && lf.reden) || 'onbekende reden') + ' Pas de lijn aan en druk ' + K_BOEK + '.'; }
+    else if (b.status === 'klaar' && lf && DEFINITIEF[lf.code]) { ban.className = 'banner rood'; ban.textContent = 'Niet geboekt: ' + lf.reden; }
+    else if (b.status === 'klaar') { ban.className = 'banner oranje'; ban.textContent = KLAAR_TEKST; }
+
+    var n = b.lijnen.length;
+    $('lijnenKop').textContent = 'Initialen ' + b.initialen + ' · ' + n + (n === 1 ? ' lijn' : ' lijnen') +
+      (vergrendeld() ? ' · vergrendeld tot er een antwoord is' : ' · Enter = wijzig, Delete = verwijder');
+    var list = $('lijnen');
+    list.textContent = '';
+    if (!n) { list.appendChild(leegBlok('Nog geen lijnen', 'Druk ' + K_LIJN + ' om een product toe te voegen.')); return; }
+    if (S.sel.lijnen >= n) S.sel.lijnen = n - 1;
+    if (S.sel.lijnen < 0) S.sel.lijnen = 0;
+    b.lijnen.forEach(function (l, i) {
+      var d = el('div', 'lijn' + (i === S.sel.lijnen ? ' sel' : ''));
+      d.appendChild(el('div', 'nr', String(i + 1)));
+      d.appendChild(el('div', 'naam', l.product));
+      var m = el('div', 'meta');
+      m.appendChild(el('span', '', l.klant || 'klant onbekend'));
+      if (l.nietGebruikt) m.appendChild(el('span', 'tag g', 'NIET GEBRUIKT'));
+      if (l.nieuw) m.appendChild(el('span', 'tag h', 'NIEUW'));
+      if (l.deel) m.appendChild(el('span', 'tag deel', 'deel ' + l.deel + '/' + l.delen));
+      if (l.opmerking) m.appendChild(el('span', '', '“' + l.opmerking + '”'));
+      d.appendChild(m);
+      d.appendChild(el('div', 'hv', lijnHoeveelheid(l)));
+      if (!vergrendeld()) {
+        var ac = el('div', 'acties');
+        var bw = el('button', '', 'Wijzig'); bw.type = 'button';
+        bw.addEventListener('click', function (e) { e.stopPropagation(); S.sel.lijnen = i; wijzigLijn(i); });
+        var bd = el('button', 'weg', 'Verwijder'); bd.type = 'button';
+        bd.addEventListener('click', function (e) { e.stopPropagation(); S.sel.lijnen = i; verwijderLijn(i); });
+        ac.appendChild(bw); ac.appendChild(bd);
+        d.appendChild(ac);
+      }
+      d.addEventListener('click', function () { S.sel.lijnen = i; renderLijnen(); });
+      list.appendChild(d);
+    });
+    var sel = list.querySelector('.lijn.sel');
+    if (sel && sel.scrollIntoView) { try { sel.scrollIntoView({ block: 'nearest' }); } catch (e) {} }
+  }
+
+  var VERGRENDELD_TEKST = 'De boeking is verzonden. Druk ' + K_BOEK + ' om opnieuw te versturen, of ' + K_ANNULEER + ' om te annuleren.';
+  function wijzigLijn(i) {
+    var b = S.boeking;
+    if (!b) return;
+    if (vergrendeld()) { fout('Vergrendeld', VERGRENDELD_TEKST); return; }
+    if (!b.lijnen.length) { lijnToevoegen(); return; }
+    var l = b.lijnen[i];
+    if (!l) return;
+    var lk = kopie(l);
+    if (!Array.isArray(lk.bevestigd)) lk.bevestigd = [];
+    b.concept = { index: i, lijn: lk, veld: velden(lk)[0], tekst: '' };
+    inp.value = veldTekst(b.concept.veld, lk);
+    gaNaar('hoev');
+  }
+  function verwijderLijn(i) {
+    var b = S.boeking;
+    if (!b || !b.lijnen[i]) return;
+    if (vergrendeld()) { fout('Vergrendeld', VERGRENDELD_TEKST); return; }
+    var l = b.lijnen[i];
+    vraag('Lijn ' + (i + 1) + ' verwijderen?', l.product + '\n' + lijnHoeveelheid(l), { ja: 'Verwijder', nee: 'Terug', gevaar: true }).then(function (ja) {
+      if (!ja || S.boeking !== b || b.lijnen[i] !== l) return;
+      b.lijnen.splice(i, 1);
+      if (S.sel.lijnen >= b.lijnen.length) S.sel.lijnen = Math.max(0, b.lijnen.length - 1);
+      render(); bewaarNu();
+      info('Lijn verwijderd', '', 1200);
+    });
+  }
+  function lijnToevoegen() {
+    var b = S.boeking;
+    if (!b) return;
+    if (vergrendeld()) { fout('Vergrendeld', VERGRENDELD_TEKST); return; }
+    if (b.lijnen.length >= CONFIG.MAX_LIJNEN) { fout('Te veel lijnen', 'Te veel lijnen (hoogstens ' + CONFIG.MAX_LIJNEN + ').'); return; }
+    b.concept = null;
+    inp.value = ''; S.sel.prod = 0; S.laatsteZoek = '';
+    gaNaar('prod');
+  }
+  function annuleerPallet() {
+    var b = S.boeking;
+    if (!b) { gaNaar('init'); return; }
+    var n = b.lijnen.length;
+    var tekst = vergrendeld()
+      ? 'Deze boeking is misschien al geboekt. Kijk de Sheet na voor je annuleert.'
+      : (n === 1 ? 'De lijn van deze pallet wordt gewist. Er gaat niets naar de Sheet.'
+        : n ? 'Alle ' + n + ' lijnen van deze pallet worden gewist. Er gaat niets naar de Sheet.' : 'Er gaat niets naar de Sheet.');
+    vraag('Pallet annuleren?', tekst, { ja: 'Annuleer pallet', nee: 'Terug', gevaar: true }).then(function (ja) {
+      if (!ja || S.boeking !== b || S.sending) return;
+      wisBoeking(b);
+      info('Geannuleerd', 'Niets weggeschreven', 1500);
+    });
+  }
+  // De boeking in opbouw weggooien en terug naar de initialen.
+  function wisBoeking(b) {
+    clearTimeout(saveTimer); saveTimer = null;
+    S.boeking = null; S.vraagBoeken = false;
+    inp.value = '';
+    wisBoekingRec(b.boekingsID).then(function () { meld('boeking'); }, function () { storageOk = false; renderNet(); });
+    naarInit();
+  }
+  function naarInit() {
+    S.resultaat = null;
+    inp.value = '';
+    var i = INITIALEN.indexOf(settings.initialen);
+    if (i >= 0) S.sel.init = i;
+    else if (settings.initialen && INIT_RE.test(settings.initialen)) { S.sel.init = INITIALEN.length; inp.value = settings.initialen; }
+    else S.sel.init = 0;
+    // stil: het beginscherm verandert niets aan een boeking (bv. een die een ander venster begon).
+    gaNaar('init', true);
+  }
+
+  /* ------------------------------------------------------------------
+     Boeken. Alleen met verbinding: het script kent het nummer toe.
+     ------------------------------------------------------------------ */
+  function payloads(b) { return b.lijnen.map(function (l) { return L.payloadLijn(l); }); }
+
+  function boekVraag() {
+    var b = S.boeking;
+    if (!b || S.sending) return;
+    if (!b.lijnen.length) { fout('Geen lijnen', 'Er is geen enkele lijn.'); return; }
+    if (!vergrendeld()) {
+      // Opnieuw nakijken met de gegevens van nu (zelfde regels als het script).
+      if (!CTX) { fout('Geen gegevens', GEEN_DATA_TEKST); return; }
+      var v = L.valideerBoeking({ boekingsID: b.boekingsID, initialen: b.initialen, toestel: b.toestel, lijnen: payloads(b) }, CTX, LOGIC_CFG);
+      if (!v.ok) {
+        if (v.lijn) { S.sel.lijnen = v.lijn - 1; renderLijnen(); }
+        fout('Kan niet boeken', v.reden);
+        return;
+      }
+    }
+    var n = b.lijnen.length;
+    var tekst = vergrendeld()
+      ? 'Dezelfde boeking gaat opnieuw naar het script. Was ze al geboekt, dan krijg je hetzelfde palletnummer terug.'
+      : 'Het script kent het palletnummer toe en schrijft ' + n + (n === 1 ? ' rij' : ' rijen') + ' in Stock invoer.';
+    vraag(vergrendeld() ? 'Opnieuw versturen?' : 'Pallet met ' + n + (n === 1 ? ' lijn' : ' lijnen') + ' boeken?', tekst, { ja: 'Boek', nee: 'Nee' })
+      .then(function (ja) { if (ja && S.boeking === b) verstuur(); });
+  }
+
+  function verstuur() {
+    var b = S.boeking;
+    if (!b || S.sending) return;
+    if (!endpoint() || !sleutel()) { fout('Niet ingesteld', 'Vul in ⚙ het adres en de schrijfsleutel in.'); return; }
+    if (navigator.onLine === false) {
+      if (b.status !== 'verzonden') { b.status = 'klaar'; b.laatsteFout = null; }
+      S.vraagBoeken = false;
+      gaNaar('lijnen');
+      fout('Geen verbinding', b.status === 'klaar' ? KLAAR_TEKST : ONZEKER_TEKST);
+      return;
+    }
+    S.sending = true;
+    S.vraagBoeken = false;
+    // Stond ze al op "verzonden", dan had een vorige poging geen duidelijk antwoord: misschien al geboekt.
+    if (b.status === 'verzonden') b.misschienGeboekt = true;
+    b.status = 'verzonden';          // vóór het versturen: vanaf nu vergrendeld
+    b.pogingen = (b.pogingen || 0) + 1;
+    b.laatsteFout = null;
+    var req = {
+      key: sleutel(), action: 'book', boekingsID: b.boekingsID, toestel: b.toestel || settings.dev,
+      initialen: b.initialen, appVersie: CONFIG.APP_VERSION, lijnen: payloads(b)
+    };
+    gaNaar('boek');
+    bewaarNu().then(function () {
+      return postJson(endpoint(), req, CONFIG.BOOK_TIMEOUT_MS);
+    }).then(function (res) { naAntwoord(b, res); },
+            function (e) { naAntwoord(b, { ok: false, code: e && e.name === 'AbortError' ? 'timeout' : 'network' }); });
+  }
+
+  function naAntwoord(b, res) {
+    S.sending = false;
+    // Een verversing tijdens het versturen zette misschien deze vlag. Ze hoort niet bij dit antwoord.
+    S.vraagBoeken = false;
+    if (res && res.ok === true && res.palNr != null) { geboekt(b, res); return; }
+    var code = String((res && (res.code || res.error)) || 'server');
+    var reden = res && typeof res.reden === 'string' ? res.reden : '';
+    if (S.boeking !== b) { if (S.boeking) hervat(); else naarInit(); return; }   // intussen geannuleerd in een ander venster
+    // Deze antwoorden komen ná de herkenning in het script: de boeking staat zeker niet in de Sheet.
+    if (NA_HERKENNING[code]) b.misschienGeboekt = false;
+    if (code === 'geweigerd') {
+      b.status = 'geweigerd';
+      b.laatsteFout = { code: code, reden: reden || 'Geweigerd.' };
+      var dl = res && res.details && res.details.lijn;
+      if (typeof dl === 'number' && dl >= 1) S.sel.lijnen = dl - 1;
+      gaNaar('lijnen');
+      fout('Geweigerd', b.laatsteFout.reden);
+      // De Sheet is intussen veranderd (bv. product uit Odoo): de gegevens op het toestel bijwerken.
+      haalOp(false);
+    } else if (DEFINITIEF[code] && b.misschienGeboekt) {
+      // Een vorige poging kwam misschien aan. Deze fout (bv. sleutel) zegt daar niets over: vergrendeld laten.
+      b.status = 'verzonden';
+      b.laatsteFout = { code: code, reden: foutTekst(code, reden) };
+      gaNaar('lijnen');
+      fout('Niet zeker', b.laatsteFout.reden + ' ' + ONZEKER_TEKST);
+    } else if (DEFINITIEF[code]) {
+      b.status = 'klaar';
+      b.laatsteFout = { code: code, reden: foutTekst(code, reden) };
+      gaNaar('lijnen');
+      fout('Niet geboekt', b.laatsteFout.reden);
+    } else {
+      // Uitkomst onbekend: vergrendeld laten en met dezelfde boekingsID opnieuw proberen.
+      b.misschienGeboekt = true;
+      b.status = 'verzonden';
+      b.laatsteFout = { code: code, reden: foutTekst(code, reden) };
+      gaNaar('lijnen');
+      fout('Niet zeker', ONZEKER_TEKST);
+    }
+  }
+
+  function geboekt(b, res) {
+    var rec = { boekingsID: b.boekingsID, tijd: Date.now(), palNr: res.palNr, sscc: res.sscc, lijnen: kopie(b.lijnen), antwoord: res };
+    clearTimeout(saveTimer); saveTimer = null;
+    if (S.boeking === b) S.boeking = null;
+    S.vraagBoeken = false;
+    S.resultaat = rec;
+    bewaarGeboektRec(rec).then(function () { storageOk = true; meld('geboekt'); renderNet(); },
+                               function () { storageOk = false; renderNet(); });
+    signal('ok');
+    gaNaar('res');
+  }
+
+  function renderBoek() {
+    var b = S.boeking, n = b ? b.lijnen.length : 0;
+    $('boekInfo').textContent = 'Pallet met ' + n + (n === 1 ? ' lijn' : ' lijnen') + ' gaat naar de Sheet. Even wachten. Sluit de app niet.';
+  }
+
+  /* --- Resultaat ---------------------------------------------------- */
+  function renderRes() {
+    var rec = S.resultaat;
+    if (!rec) return;
+    var res = rec.antwoord || {};
+    $('palnr').textContent = L.padPal(rec.palNr);
+    vulSscc($('ssccfull'), rec.sscc);
+    $('resHerhaald').textContent = res.herhaald ? 'Deze boeking was al geboekt. Dit is hetzelfde palletnummer.' : '';
+    var warn = [], box = $('reslijnen');
+    box.textContent = '';
+    (Array.isArray(res.rijen) ? res.rijen : []).forEach(function (rij) {
+      var l = rec.lijnen[(rij.lijn | 0) - 1];
+      var d = el('div', 'reslijn');
+      d.appendChild(el('div', 'naam', (rij.lijn ? rij.lijn + '. ' : '') + (l ? l.product : '?')));
+      var w = el('div', 'w');
+      paar(w, 'Rij', String(rij.rij == null ? '?' : rij.rij));
+      paar(w, 'Totaal', fmtSheet(rij.AU, 'm') + (typeof rij.AU === 'number' ? ' m' : ''));
+      paar(w, 'Stuks', fmtSheet(rij.AQ, 'stuks'));
+      paar(w, 'Status', fmtSheet(rij.status));
+      d.appendChild(w);
+      box.appendChild(d);
+      if (l && REFCALC) {
+        var app = L.bereken(l, REFCALC, LOGIC_CFG);
+        var au = L.vergelijk(app.totaalM, rij.AU, CONFIG.AFWIJKING_MAX);
+        var aq = L.vergelijk(app.stuks, rij.AQ, CONFIG.AFWIJKING_MAX);
+        if (!au.gelijk) warn.push({ tekst: 'Lijn ' + rij.lijn + ': Sheet wijkt af van de app: AU ' + fmtSheet(rij.AU, 'm') + ' in de Sheet, ' + fmtM(app.totaalM) + ' in de app.' });
+        if (!aq.gelijk) warn.push({ tekst: 'Lijn ' + rij.lijn + ': Sheet wijkt af van de app: AQ ' + fmtSheet(rij.AQ, 'stuks') + ' in de Sheet, ' + fmtStuks(app.stuks) + ' in de app.' });
+      }
+    });
+    (Array.isArray(res.waarschuwingen) ? res.waarschuwingen : []).forEach(function (w) { if (w && w.tekst) warn.push({ tekst: w.tekst }); });
+    vulWarn($('resWarn'), warn);
+  }
+  function paar(box, naam, waarde) {
+    var s = el('span', '');
+    s.appendChild(document.createTextNode(naam + ' '));
+    s.appendChild(el('b', '', waarde));
+    box.appendChild(s);
+  }
+
+  /* --- Knoppen onderaan --------------------------------------------- */
+  function zetKnop(id, label, aan) {
+    var b = $(id);
+    b.lastChild.textContent = label;
+    b.classList.toggle('off', !aan);
+  }
+  function renderActies() {
+    var scr = S.scr, b = S.boeking, lock = vergrendeld();
+    zetKnop('bVervers', 'Ververs', scr !== 'boek');
+    zetKnop('bLijn', scr === 'hoev' ? 'Lijn bewaren' : scr === 'res' ? 'Nieuwe pallet' : 'Lijn toevoegen',
+      scr === 'hoev' || scr === 'res' || (scr === 'lijnen' && !lock && !S.sending));
+    zetKnop('bBoek', lock ? 'Opnieuw' : 'Boek', scr === 'lijnen' && !!b && b.lijnen.length > 0 && !S.sending);
+    zetKnop('bAnnuleer', scr === 'lijnen' ? 'Annuleer' : scr === 'res' ? 'Sluit' : 'Terug',
+      scr === 'prod' || scr === 'keuze' || scr === 'hoev' || scr === 'res' || (scr === 'lijnen' && !S.sending));
+  }
+
+  /* ------------------------------------------------------------------
+     Acties: toetsen en knoppen doen hetzelfde.
+     ------------------------------------------------------------------ */
+  function opEnter() {
+    if (S.scr === 'init') kiesInitialen();
+    else if (S.scr === 'prod') {
+      // Een scanner stuurt tekens + Enter sneller dan de vertraging van het zoeken: eerst bijwerken.
+      if (!S.zoek || zoekTimer) { clearTimeout(zoekTimer); zoekTimer = null; renderProd(); }
+      kiesTreffer(S.sel.prod);
+    }
+    else if (S.scr === 'keuze') { var ks = keuzes(); if (ks[S.sel.keuze]) kiesKeuze(ks[S.sel.keuze].k); }
+    else if (S.scr === 'hoev') enterHoev();
+    else if (S.scr === 'lijnen') wijzigLijn(S.sel.lijnen);
+    else if (S.scr === 'res') naarInit();
+  }
+  function opLijn() {
+    if (S.scr === 'hoev') bewaarLijn();
+    else if (S.scr === 'lijnen') { if (!S.sending) lijnToevoegen(); }
+    else if (S.scr === 'res') naarInit();
+  }
+  function opBoek() { if (S.scr === 'lijnen') boekVraag(); }
+  function opAnnuleer() {
+    if (S.scr === 'prod') {
+      var b = S.boeking;
+      if (b && b.lijnen.length) { b.concept = null; inp.value = ''; gaNaar('lijnen'); }
+      else if (b) wisBoeking(b);     // nog niets ingevuld: niets te verliezen
+      else naarInit();
+    } else if (S.scr === 'keuze') {
+      if (S.boeking) S.boeking.concept = null;
+      inp.value = S.laatsteZoek || ''; S.sel.prod = 0;
+      gaNaar('prod');
+    } else if (S.scr === 'hoev') terugVanHoev();
+    else if (S.scr === 'lijnen') { if (!S.sending) annuleerPallet(); }
+    else if (S.scr === 'res') naarInit();
+  }
+  function opPijl(d) {
+    if (S.scr === 'init') { S.sel.init = Math.max(0, Math.min(INITIALEN.length, S.sel.init + d)); renderInit(); }
+    else if (S.scr === 'prod') { var n = S.zoek ? S.zoek.treffers.length : 0; if (!n) return; S.sel.prod = Math.max(0, Math.min(n - 1, S.sel.prod + d)); renderProd(); scrollSel('#treffers .treffer.sel'); }
+    else if (S.scr === 'keuze') { S.sel.keuze = Math.max(0, Math.min(keuzes().length - 1, S.sel.keuze + d)); renderKeuze(); }
+    else if (S.scr === 'lijnen') { var m = S.boeking ? S.boeking.lijnen.length : 0; if (!m) return; S.sel.lijnen = Math.max(0, Math.min(m - 1, S.sel.lijnen + d)); renderLijnen(); }
+    else if (S.scr === 'hoev') { var c = concept(); if (!c) return; var vs = velden(c.lijn), i = vs.indexOf(c.veld) + d; if (i >= 0 && i < vs.length) wisselVeld(vs[i]); }
+  }
+  function scrollSel(sel) { var e = document.querySelector(sel); if (e && e.scrollIntoView) { try { e.scrollIntoView({ block: 'nearest' }); } catch (x) {} } }
+
+  // Na elke wijziging van het invoerveld.
+  var zoekTimer = null;
+  function opInvoer() {
+    if (S.scr === 'init') {
+      if (inp.value) { inp.value = inp.value.toUpperCase(); S.sel.init = INITIALEN.length; }
+      renderInit();
+    } else if (S.scr === 'prod') {
+      S.sel.prod = 0;
+      clearTimeout(zoekTimer); zoekTimer = setTimeout(function () { zoekTimer = null; renderProd(); }, 40);
+    } else if (S.scr === 'hoev') {
+      renderHoev(); bewaarStraks();
+    }
+  }
+
+  /* ------------------------------------------------------------------
+     Gegevens ophalen: bij het openen, elke x minuten, bij F1, en zodra er
+     weer verbinding is als een poging mislukte (Stockzoeker).
+     ------------------------------------------------------------------ */
+  var loading = false, loadAgain = false, retryTimer = null, retryDelay = 0, wanted = false;
+  var net = { kind: 'idle', text: '' };
+  function setNet(kind, text) { net = { kind: kind, text: text || '' }; renderNet(); }
+  function renderNet() {
+    var e = $('net'), text, bad = false, ws = refWaarschuwingen();
+    if (!storageOk) { text = 'Opslag op het toestel werkt niet'; bad = true; }
+    else if (!endpoint() || !sleutel()) { text = 'Niet ingesteld: open ⚙'; bad = true; }
+    else if (navigator.onLine === false) { text = 'Geen verbinding' + (REF ? ' · gegevens van ' + freshText(REF.fetchedAt) : ''); bad = true; }
+    else if (net.kind === 'loading') text = 'Gegevens ophalen…';
+    else if (net.kind === 'fail') { text = net.text; bad = true; }   // het tijdstip van de gegevens staat rechtsboven
+    else if (!REF) { text = 'Nog geen gegevens'; bad = true; }
+    else if (ws.length) { text = ws[0].tekst + (ws.length > 1 ? ' (+' + (ws.length - 1) + ')' : ''); bad = true; }
+    else text = 'Gegevens van ' + freshText(REF.fetchedAt) + ' · ' + PROD.length + ' producten';
+    e.textContent = text; e.classList.toggle('bad', bad);
+    e.title = ws.map(function (w) { return w.tekst; }).join('\n');
+  }
+
+  function postJson(url, body, timeoutMs) {
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, timeoutMs || CONFIG.FETCH_TIMEOUT_MS);
+    // text/plain vermijdt een CORS-preflight, die Apps Script niet beantwoordt.
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(body),
+      redirect: 'follow',
+      cache: 'no-store',
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function (r) { return r.text(); }).then(function (t) {
+      clearTimeout(timer);
+      try { var j = JSON.parse(t); return j && typeof j === 'object' ? j : { ok: false, code: 'badresponse' }; }
+      catch (e) { return { ok: false, code: 'badresponse' }; }
+    }, function (e) { clearTimeout(timer); throw e; });
+  }
+
+  var ERR_TEXT = {
+    unauthorized: 'Sleutel geweigerd: controleer ⚙',
+    badresponse: 'Server antwoordt fout: controleer adres en publicatie',
+    badaction: 'App en script passen niet bij elkaar',
+    busy: 'Script bezet: probeer opnieuw',
+    timeout: 'Geen antwoord binnen de tijd',
+    network: 'Geen verbinding'
+  };
+  function foutTekst(code, reden) {
+    if (code === 'unauthorized' || code === 'badaction' || code === 'badresponse') return ERR_TEXT[code];
+    if (reden) return reden;
+    if (code === 'network') return navigator.onLine === false ? 'Geen verbinding' : 'Versturen mislukt';
+    return ERR_TEXT[code] || 'Serverfout (' + code + ')';
+  }
+  function refreshFoutTekst(code, reden) {
+    if (code === 'network') return navigator.onLine === false ? 'Geen verbinding: ververst zodra er wifi is' : 'Ophalen mislukt: nieuwe poging volgt';
+    if (code === 'timeout') return 'Ophalen duurde te lang: nieuwe poging volgt';
+    return foutTekst(code, reden);
+  }
+
+  function haalOp(manual) {
+    if (loading) { loadAgain = true; return; }
+    clearTimeout(retryTimer); retryTimer = null;
+    var url = endpoint(), key = sleutel();
+    if (!url || !key) { setNet('idle'); return; }
+    if (manual) wanted = true;
+    loading = true; setNet('loading');
+    postJson(url, { key: key, action: 'refresh' }, CONFIG.FETCH_TIMEOUT_MS).then(function (res) {
+      if (res && res.ok && Array.isArray(res.producten) && res.folie && typeof res.folie === 'object') {
+        var rec = {
+          id: 'data', fetchedAt: Date.now(), versie: res.versie || '', producten: res.producten, folie: res.folie,
+          laminaat: Array.isArray(res.laminaat) ? res.laminaat : [], nietGebruikt: res.nietGebruikt || {},
+          nummers: res.nummers || {}, waarschuwingen: Array.isArray(res.waarschuwingen) ? res.waarschuwingen : []
+        };
+        zetRef(rec);
+        bewaarRefRec(rec).then(function () { storageOk = true; meld('ref'); renderNet(); }, function () { storageOk = false; renderNet(); });
+        retryDelay = 0; wanted = false;
+        setNet('idle'); render();
+        if (manual) info('Gegevens ververst', PROD.length + ' producten', 1200);
+        vraagBoeken();
+        return;
+      }
+      fail(String((res && (res.code || res.error)) || 'server'), res && res.reden);
+    }, function (e) { fail(e && e.name === 'AbortError' ? 'timeout' : 'network'); }).then(function () {
+      loading = false;
+      if (loadAgain) { loadAgain = false; haalOp(false); }
+    });
+  }
+  function fail(code, reden) {
+    retryDelay = Math.min(retryDelay ? retryDelay * 2 : CONFIG.RETRY_MIN_MS, CONFIG.RETRY_MAX_MS);
+    setNet('fail', refreshFoutTekst(code, reden));
+    // Sleutel of adres fout: blijven proberen heeft geen zin; de gebruiker moet ⚙ openen.
+    if (code === 'unauthorized' || code === 'badaction') return;
+    retryTimer = setTimeout(function () { retryTimer = null; haalOp(false); }, retryDelay);
+  }
+  // Oud genoeg om opnieuw op te halen?
+  function maybeFetch() {
+    if (document.hidden || loading || retryTimer) return;
+    if (!REF || Date.now() - REF.fetchedAt >= refreshMs() || wanted) haalOp(false);
+  }
+
+  // Verbinding terug en een boeking wacht: vragen, nooit zelf boeken.
+  function vraagBoeken() {
+    var b = S.boeking;
+    if (!b || (b.status !== 'klaar' && b.status !== 'verzonden')) { S.vraagBoeken = false; return; }
+    if (b.laatsteFout && DEFINITIEF[b.laatsteFout.code]) return;
+    if (navigator.onLine === false) return;   // het "online"-signaal vraagt later opnieuw
+    if (S.scr !== 'lijnen' || S.sending || dlgOpen || vraagHuidig || vraagRij.length) { S.vraagBoeken = true; return; }
+    S.vraagBoeken = false;
+    var n = b.lijnen.length;
+    vraag('Verbinding hersteld', 'Nu boeken? Pallet met ' + n + (n === 1 ? ' lijn' : ' lijnen') + '.', { ja: 'Boek nu', nee: 'Later' })
+      .then(function (ja) { if (ja && S.boeking === b && S.scr === 'lijnen') verstuur(); });
+  }
+
+  window.addEventListener('online', function () {
+    retryDelay = 0; clearTimeout(retryTimer); retryTimer = null;
+    haalOp(false);
+    vraagBoeken();
+  });
+  window.addEventListener('offline', function () { renderNet(); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) { renderTop(); maybeFetch(); keepFocus(); } });
+  setInterval(function () { renderTop(); maybeFetch(); }, 30000);
+
+  /* ------------------------------------------------------------------
+     Toetsen en scanner. De scanner werkt als toetsenbord: tekens + Enter.
+     Zonder schermtoetsenbord worden de toetsen op paginaniveau opgevangen
+     en naar het actieve veld gestuurd.
+     ------------------------------------------------------------------ */
+  function keyMatches(e, list) {
+    if (!list) return false;
+    for (var i = 0; i < list.length; i++) {
+      var b = String(list[i]);
+      if (b === e.key || b === e.code || b === String(e.keyCode)) return true;
+    }
+    return false;
+  }
+  function stop(e) { e.preventDefault(); e.stopPropagation(); }
+
+  function opEnterToets() {
+    if (!CONFIG.FOCUS_INPUT && !manualKeyboard && document.activeElement === inp) inp.blur();
+    opEnter();
+  }
+
+  document.addEventListener('keydown', function (e) {
+    unlockAudio();
+    if (dlgOpen) {
+      $('keytest').textContent = 'key = "' + e.key + '"   code = "' + e.code + '"   keyCode = ' + e.keyCode;
+      if (e.key === 'Escape') { e.preventDefault(); closeDialog(); }
+      else if (/^F\d+$/.test(e.key)) e.preventDefault();
+      return;
+    }
+    // Open vraag: alleen Enter (Ja) en F8 (Nee) tellen.
+    if (vraagHuidig) {
+      stop(e);
+      if (e.repeat) return;
+      if (e.key === 'Enter') beantwoord(true);
+      else if (keyMatches(e, CONFIG.KEYS_ANNULEER)) beantwoord(false);
+      return;
+    }
+    if (keyMatches(e, CONFIG.KEYS_VERVERS)) { stop(e); if (!e.repeat) haalOp(true); return; }
+    if (keyMatches(e, CONFIG.KEYS_LIJN)) { stop(e); if (!e.repeat) { hideFlash(); opLijn(); } return; }
+    if (keyMatches(e, CONFIG.KEYS_BOEK)) { stop(e); if (!e.repeat) { hideFlash(); opBoek(); } return; }
+    if (keyMatches(e, CONFIG.KEYS_ANNULEER)) { stop(e); if (!e.repeat) { hideFlash(); opAnnuleer(); } return; }
+    if (e.key === 'Enter') { e.preventDefault(); if (!e.repeat) { hideFlash(); opEnterToets(); } return; }
+    if (/^F\d+$/.test(e.key)) { e.preventDefault(); return; }   // andere functietoetsen: geen browserhulp, geen herladen
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      if (S.scr !== 'boek' && S.scr !== 'res') { e.preventDefault(); hideFlash(); opPijl(e.key === 'ArrowUp' ? -1 : 1); }
+      return;
+    }
+    if (e.key === 'Delete' && S.scr === 'lijnen') { e.preventDefault(); if (!e.repeat) { hideFlash(); verwijderLijn(S.sel.lijnen); } return; }
+
+    // Een nieuwe toets haalt een foutmelding weg.
+    if ($('flash').className === 'err') hideFlash();
+
+    if (S.scr === 'keuze' && /^[1-9]$/.test(e.key)) {
+      e.preventDefault();
+      var ks = keuzes(), i = Number(e.key) - 1;
+      if (ks[i]) { S.sel.keuze = i; kiesKeuze(ks[i].k); }
+      return;
+    }
+    if (!heeftInvoer()) return;
+    if (e.key === 'Backspace' && S.scr === 'hoev' && concept() && concept().veld === 'diam' && inp.value === '') {
+      e.preventDefault(); verwijderLaatsteChip(); return;
+    }
+    // Staat de focus niet in het invoerveld, dan het teken zelf toevoegen.
+    if (document.activeElement !== inp) {
+      if (e.key === 'Backspace') { inp.value = inp.value.slice(0, -1); e.preventDefault(); opInvoer(); }
+      else if (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (inp.maxLength < 0 || inp.value.length < inp.maxLength) inp.value += e.key;
+        e.preventDefault(); opInvoer();
+      }
+      keepFocus();
+    }
+  }, true);
+
+  $('f').addEventListener('submit', function (e) { e.preventDefault(); if (!dlgOpen && !vraagHuidig) opEnter(); });
+  inp.addEventListener('input', function () { if ($('flash').className === 'err') hideFlash(); opInvoer(); });
+
+  function keepFocus() {
+    if (dlgOpen || vraagHuidig || !heeftInvoer()) return;
+    if (!CONFIG.FOCUS_INPUT && !manualKeyboard) return;
+    if (document.activeElement !== inp) { try { inp.focus({ preventScroll: true }); } catch (e) { inp.focus(); } }
+  }
+  inp.addEventListener('blur', function () { setTimeout(keepFocus, 0); });
+  window.addEventListener('focus', keepFocus);
+  // Een tik of klik haalt een foutmelding weg, net als een toets.
+  document.addEventListener('pointerdown', function () { if (!dlgOpen && $('flash').className === 'err') hideFlash(); }, true);
+  document.addEventListener('pointerup', function () { setTimeout(keepFocus, 0); });
+  setInterval(keepFocus, 1000);
+
+  // inputmode "none": geen schermtoetsenbord. Met ⌨: "text", of "decimal" in een getalveld.
+  function applyInputMode() {
+    var want = !manualKeyboard ? 'none' : (isGetalVeld() ? 'decimal' : 'text');
+    if (inp.getAttribute('inputmode') === want) return;
+    inp.setAttribute('inputmode', want);
+    // Een open toetsenbord neemt het nieuwe type pas over na opnieuw focussen.
+    if (manualKeyboard && document.activeElement === inp) { inp.blur(); keepFocus(); }
+  }
+  // De keuze van ⌨ wordt per toestel onthouden (Stockzoeker).
+  function setInputMode(on, remember) {
+    manualKeyboard = on;
+    $('kbd').classList.toggle('on', on);
+    applyInputMode();
+    if (on) keepFocus(); else inp.blur();
+    if (remember) { settings.kbd = on ? 'text' : 'none'; saveSettings(); }
+  }
+
+  // Knoppen op het scherm: focus niet wegnemen van het invoerveld.
+  function bindButton(id, fn) {
+    var b = $(id);
+    b.addEventListener('pointerdown', function (e) { e.preventDefault(); unlockAudio(); });
+    b.addEventListener('click', function (e) { e.preventDefault(); if (b.classList.contains('off')) return; hideFlash(); fn(); keepFocus(); });
+  }
+  setInputMode((settings.kbd || CONFIG.INPUT_MODE) === 'text', false);
+  bindButton('kbd', function () { setInputMode(!manualKeyboard, true); });
+  bindButton('bVervers', function () { haalOp(true); });
+  bindButton('bLijn', opLijn);
+  bindButton('bBoek', opBoek);
+  bindButton('bAnnuleer', opAnnuleer);
+  bindButton('cJa', function () { beantwoord(true); });
+  bindButton('cNee', function () { beantwoord(false); });
+  $('bVervers').firstChild.textContent = K_VERVERS;
+  $('bLijn').firstChild.textContent = K_LIJN;
+  $('bBoek').firstChild.textContent = K_BOEK;
+  $('bAnnuleer').firstChild.textContent = K_ANNULEER;
+  $('cNee').firstChild.textContent = K_ANNULEER;
+
+  /* ------------------------------------------------------------------
+     Instellingen per toestel
+     ------------------------------------------------------------------ */
+  function dlgMsg(text, cls) { $('dlgmsg').textContent = text; $('dlgmsg').className = cls || ''; }
+  function fillData() {
+    $('sData').textContent = REF
+      ? PROD.length + ' producten, ' + Object.keys(REF.folie || {}).length + ' folies, ' + (REF.laminaat || []).length +
+        ' laminaten, opgehaald op ' + dateTimeText(REF.fetchedAt) + (REF.versie ? ' (script ' + REF.versie + ')' : '') + '.'
+      : 'Nog geen gegevens op dit toestel.';
+    $('sDump').value = S.boeking ? JSON.stringify(S.boeking, null, 1) : '(geen boeking in opbouw)';
+  }
+  function fillGeboekt(list) {
+    var ul = $('sGeboekt');
+    ul.textContent = '';
+    var all = (list || []).slice().sort(function (a, b) { return (b.tijd || 0) - (a.tijd || 0); });
+    if (!all.length) { ul.appendChild(el('li', '', 'Nog geen boekingen op dit toestel.')); return; }
+    all.forEach(function (r) {
+      var n = Array.isArray(r.lijnen) ? r.lijnen.length : 0;
+      ul.appendChild(el('li', '', dateTimeText(r.tijd) + ' · pallet ' + L.padPal(r.palNr) + ' · ' + n + (n === 1 ? ' lijn' : ' lijnen') + ' · ' + (r.sscc || '') + ' · ' + r.boekingsID));
+    });
+  }
+  function openDialog() {
+    dlgOpen = true;
+    inp.blur();
+    $('sDev').value = settings.dev || '';
+    $('sKey').value = settings.key || '';
+    $('sUrl').value = settings.url || '';
+    $('sMin').value = settings.min || CONFIG.REFRESH_MINUTES;
+    dlgMsg(''); fillData(); fillGeboekt([]);
+    leesAlles().then(function (s) { fillGeboekt(s.geboekt); }, function () { fillGeboekt([]); });
+    $('dlg').hidden = false;
+  }
+  function closeDialog() {
+    $('dlg').hidden = true; dlgOpen = false;
+    render(); keepFocus(); maybeFetch();
+    if (S.vraagBoeken && S.scr === 'lijnen') setTimeout(vraagBoeken, 0);
+  }
+  function readDialog() {
+    var dev = cleanDev($('sDev').value);
+    if (dev) settings.dev = dev;
+    settings.key = ($('sKey').value || '').trim();
+    settings.url = ($('sUrl').value || '').trim();
+    var m = parseInt($('sMin').value, 10);
+    settings.min = (m > 0 && m <= 1440) ? m : CONFIG.REFRESH_MINUTES;
+    $('sDev').value = settings.dev; $('sMin').value = settings.min;
+    return saveSettings();
+  }
+  $('gear').addEventListener('click', openDialog);
+  $('sClose').addEventListener('click', closeDialog);
+  $('sSave').addEventListener('click', function () {
+    if (readDialog()) { dlgMsg('Bewaard.', 'ok'); retryDelay = 0; } else dlgMsg('Bewaren mislukt.', 'bad');
+  });
+  $('sTest').addEventListener('click', function () {
+    if (!readDialog()) { dlgMsg('Bewaren mislukt.', 'bad'); return; }
+    if (!endpoint() || !sleutel()) { dlgMsg('Vul eerst adres en sleutel in.', 'bad'); return; }
+    dlgMsg('Testen…');
+    postJson(endpoint(), { key: sleutel(), action: 'ping' }, CONFIG.FETCH_TIMEOUT_MS).then(function (res) {
+      if (res && res.ok) dlgMsg('Verbinding in orde' + (res.versie ? ' (script ' + res.versie + ')' : '') + '. Er is niets weggeschreven.', 'ok');
+      else dlgMsg(foutTekst(String((res && (res.code || res.error)) || 'server'), res && res.reden), 'bad');
+    }, function () { dlgMsg('Geen antwoord. Controleer de wifi, het adres, en of de web-app gepubliceerd is voor "Iedereen".', 'bad'); });
+  });
+  $('sFetch').addEventListener('click', function () {
+    if (!readDialog()) { dlgMsg('Bewaren mislukt.', 'bad'); return; }
+    if (!endpoint() || !sleutel()) { dlgMsg('Vul eerst adres en sleutel in.', 'bad'); return; }
+    dlgMsg('Ophalen…');
+    retryDelay = 0;
+    var voor = REF ? REF.fetchedAt : 0;
+    haalOp(true);
+    // Het resultaat komt via haalOp binnen; even later de stand tonen.
+    var tries = 0, t = setInterval(function () {
+      tries++;
+      if (!loading || tries > 70) {
+        clearInterval(t); fillData();
+        if (REF && REF.fetchedAt !== voor) dlgMsg(PROD.length + ' producten opgehaald.', 'ok');
+        else if (net.kind === 'fail') dlgMsg(net.text, 'bad');
+        else if (loading) dlgMsg('Nog bezig…');
+      }
+    }, 500);
+  });
+  $('sClear').addEventListener('click', function () {
+    zetRef(null);
+    wisRefRec().then(function () { meld('ref'); }, function () {});
+    fillData(); dlgMsg('Gegevens gewist. Druk op Nu ophalen of ' + K_VERVERS + '.', 'ok');
+  });
+
+  /* ------------------------------------------------------------------
+     Een ander venster van de app veranderde iets: opnieuw inlezen.
+     ------------------------------------------------------------------ */
+  function nieuwste(list) {
+    var best = null;
+    (list || []).forEach(function (b) {
+      if (b && b.boekingsID && Array.isArray(b.lijnen) && (!best || (b.gewijzigd || 0) > (best.gewijzigd || 0))) best = b;
+    });
+    return best;
+  }
+  function opBericht(soort) {
+    leesAlles().then(function (s) {
+      storageOk = true;
+      if (soort === 'ref') { zetRef(s.ref); render(); return; }
+      if (S.sending) return;
+      var b = nieuwste(s.boekingen);
+      if (S.scr === 'res') {
+        // Het resultaat blijft in beeld. De boeking van het andere venster onthouden we wel:
+        // "Nieuwe pallet" zet die dan verder, in plaats van een tweede boeking te beginnen.
+        S.boeking = b && !(S.resultaat && S.resultaat.boekingsID === b.boekingsID) ? b : null;
+        return;
+      }
+      if (!b) {
+        if (S.boeking) { S.boeking = null; naarInit(); }
+        return;
+      }
+      if (S.boeking && S.boeking.boekingsID === b.boekingsID) {
+        // Niets nieuws, of we typen hier zelf: onze versie houden.
+        if ((b.gewijzigd || 0) <= (S.boeking.gewijzigd || 0) || S.scr === 'hoev' || S.scr === 'keuze') return;
+      }
+      S.boeking = b;
+      hervat(true);
+    }, function () { storageOk = false; renderNet(); });
+  }
+
+  // Een bewaarde boeking verderzetten op de stap waar ze stond.
+  // stil = true: niet opnieuw bewaren (anders kaatsen twee vensters de boeking eindeloos heen en weer).
+  function hervat(stil) {
+    var b = S.boeking;
+    if (!b) { naarInit(); return; }
+    if (!Array.isArray(b.lijnen)) b.lijnen = [];
+    if (b.status === 'boek') b.status = 'verzonden';
+    var stap = b.stap;
+    if (b.status === 'verzonden' || stap === 'boek') stap = 'lijnen';
+    if ((stap === 'keuze' || stap === 'hoev') && !(b.concept && b.concept.lijn)) stap = null;
+    if (stap === 'hoev') {
+      var c = b.concept;
+      if (!Array.isArray(c.lijn.diameters)) c.lijn.diameters = [];
+      if (!Array.isArray(c.lijn.bevestigd)) c.lijn.bevestigd = [];
+      if (velden(c.lijn).indexOf(c.veld) < 0) c.veld = velden(c.lijn)[0];
+    }
+    if (stap !== 'prod' && stap !== 'keuze' && stap !== 'hoev' && stap !== 'lijnen') stap = b.lijnen.length ? 'lijnen' : 'prod';
+    if (stap === 'hoev') inp.value = typeof b.concept.tekst === 'string' ? b.concept.tekst : veldTekst(b.concept.veld, b.concept.lijn);
+    else inp.value = '';
+    gaNaar(stap, stil);
+  }
+
+  /* ------------------------------------------------------------------
+     Start
+     ------------------------------------------------------------------ */
+  if (navigator.storage && navigator.storage.persist) { try { navigator.storage.persist().catch(function () {}); } catch (e) {} }
+  // ?nosw=1 = zonder service worker (handig bij het testen op een eigen server).
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !/[?&]nosw=1/.test(location.search)) {
+    navigator.serviceWorker.register('sw.js').catch(function () {});
+  }
+  naarInit();
+  leesAlles().then(function (s) {
+    storageOk = true;
+    zetRef(s.ref);
+    var b = nieuwste(s.boekingen);
+    if (b) { S.boeking = b; hervat(); }
+    else naarInit();
+    maybeFetch();
+  }, function () {
+    storageOk = false;
+    render();
+    maybeFetch();
+  });
+})();
+</script>
+</body>
+</html>
