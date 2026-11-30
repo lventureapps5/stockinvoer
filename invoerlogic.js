@@ -23,6 +23,7 @@
     diameterDecimalen: 2,
     maxDiameters: 10,             // per lijn in de Sheet (L..U)
     printmetersMax: 200000,
+    maxPmTermen: 10,              // printmeters als 5x2000+3x1500: hoogstens zoveel termen
     aantalMax: 10000000,
     opmerkingMax: 200,
     maxLijnen: 30,
@@ -39,7 +40,10 @@
     kernStraalMm: 55,             // de Sheet trekt 55 mm af van de straal
     afwijkingMax: 0.005,          // Sheet vs app: meer dan 0,5 % = afwijking
     ssccPrefix: '154199802502',
-    initialenPatroon: '^[A-Z]{2,4}$'
+    initialenPatroon: '^[A-Z]{2,4}$',
+    // Status (AV) van een rij die meetelt als voorraad, zoals de draaitabel Stock nazicht_Nieuw.
+    // Het script filtert hiermee de pallets in stock (STATUS_STOCK in Code.gs, de test vergelijkt ze).
+    statusStock: ['Gemeten', 'Nieuw', 'Foliestock ongewijzigd']
   };
 
   function withDefaults(cfg) {
@@ -239,6 +243,36 @@
     return { ok: true, waarde: Number(s.replace(',', '.')) };
   }
 
+  /* Printmeters: "10000", "5x2000", "5x2000+3x1500", "2000+1500". Maalteken x, X, * of ×; spaties mogen.
+     Elk meterstuk volgt parseGetal (komma of punt, "1.500" is dubbelzinnig). Geeft het totaal en de termen;
+     termen = null bij één term zonder aantal (gewoon getal, zoals vroeger). De grenzen controleert valideerLijn. */
+  function parsePrintmeters(s, cfg) {
+    var c = withDefaults(cfg), t = tekst(s).replace(/\s+/g, '');
+    if (!/[+xX*×]/.test(t)) {   // gewoon getal: zoals vroeger
+      var g0 = parseGetal(t);
+      return g0.ok ? { ok: true, waarde: g0.waarde, termen: null } : g0;
+    }
+    var delen = t.split('+'), termen = [];
+    if (delen.length > c.maxPmTermen) return { ok: false, code: 'te_veel_termen' };
+    for (var i = 0; i < delen.length; i++) {
+      var m = /^(?:(\d+)[xX*×])?([^xX*×]+)$/.exec(delen[i]);
+      if (!m) return { ok: false, code: 'vorm' };
+      var g = parseGetal(m[2]);
+      if (!g.ok) return { ok: false, code: g.code === 'dubbelzinnig' ? 'dubbelzinnig' : 'vorm' };
+      var aantal = m[1] === undefined ? 1 : Number(m[1]);
+      if (aantal < 1 || g.waarde <= 0) return { ok: false, code: 'nul' };
+      termen.push({ aantal: aantal, meter: g.waarde });
+    }
+    return { ok: true, waarde: termenSom(termen), termen: termen.length === 1 && termen[0].aantal === 1 ? null : termen };
+  }
+
+  /* De termen terug als invoertekst: "5x2000+3x1500,5". */
+  function pmTekst(termen) {
+    return (termen || []).map(function (x) {
+      return (x.aantal === 1 ? '' : x.aantal + 'x') + String(x.meter).replace('.', ',');
+    }).join('+');
+  }
+
   /* Diameters lezen: "53,5-11,5", "51", "19 12", "16-" (streepje achteraan telt niet). */
   function parseDiameters(s) {
     var delen = tekst(s).split(/[\s;+\/\-]+/), out = [];
@@ -278,7 +312,7 @@
       deel.diameters = diam.slice(i * max, (i + 1) * max);
       if (Array.isArray(lijn.bevestigd)) deel.bevestigd = lijn.bevestigd.slice();
       if (Array.isArray(lijn.rollen)) deel.rollen = lijn.rollen.slice();
-      if (i > 0) { deel.printmeters = null; deel.opmerking = ''; }
+      if (i > 0) { deel.printmeters = null; deel.printmetersTermen = null; deel.opmerking = ''; }
       deel.deel = i + 1;
       deel.delen = n;
       out.push(deel);
@@ -286,10 +320,10 @@
     return out;
   }
 
-  /* De lijn zoals ze naar het script gaat. */
-  function payloadLijn(lijn) {
+  /* De lijn zoals ze naar het script gaat. zonderTermen: script ouder dan 1.4.0 (alleen het totaal). */
+  function payloadLijn(lijn, opts) {
     lijn = lijn || {};
-    return {
+    var out = {
       product: typeof lijn.product === 'string' ? lijn.product : tekst(lijn.product),
       nietGebruikt: !!lijn.nietGebruikt,
       nieuw: !!lijn.nieuw,
@@ -299,6 +333,18 @@
       aantal: typeof lijn.aantal === 'number' ? lijn.aantal : null,
       rollen: []
     };
+    var tm = lijn.printmetersTermen;
+    // Alleen termen die exact het totaal geven; anders gaat alleen het totaal (dat telt toch overal mee).
+    if (!(opts && opts.zonderTermen) && Array.isArray(tm) && tm.length && termenSom(tm) === out.printmeters) {
+      out.printmetersTermen = tm.map(function (x) { return { aantal: x.aantal, meter: x.meter }; });
+    }
+    return out;
+  }
+  /* Som van de termen, afgerond op 6 decimalen (zoals termenSom_ in Code.gs): "3x1500,1" geeft 4500.3, geen 4500.299999999999. */
+  function termenSom(tm) {
+    var som = 0;
+    for (var i = 0; i < tm.length; i++) som += (tm[i] && tm[i].aantal) * (tm[i] && tm[i].meter);
+    return Math.round(som * 1e6) / 1e6;
   }
 
   /* ==================================================================
@@ -356,11 +402,20 @@
       }
       if (pm !== null && (!isGetal(pm) || pm <= 0)) return fout('printmeters_ongeldig', 'Printmeters moeten een getal groter dan 0 zijn.', 'printmeters');
       if (pm !== null && pm > c.printmetersMax) return fout('printmeters_te_groot', 'Printmeters mogen hoogstens ' + c.printmetersMax + ' zijn.', 'printmeters');
+      var tm = lijn.printmetersTermen;
+      if (tm !== undefined && tm !== null) {
+        var tf = fout('printmeters_termen', 'Printmeters: typ bv. 5x2000+3x1500 (hoogstens ' + c.maxPmTermen + ' termen).', 'printmeters');
+        if (!Array.isArray(tm) || !tm.length || tm.length > c.maxPmTermen || pm === null) return tf;
+        for (i = 0; i < tm.length; i++) {
+          if (!tm[i] || typeof tm[i] !== 'object' || !isGeheel(tm[i].aantal) || tm[i].aantal < 1 || !isGetal(tm[i].meter) || tm[i].meter <= 0) return tf;
+        }
+        if (termenSom(tm) !== pm) return tf;   // exact, zoals het script
+      }
       if (!diam.length && pm === null) return fout('hoeveelheid_leeg', 'Geef minstens één diameter of printmeters.', 'diameters');
     } else {
       var aantal = lijn.aantal;
       if (lijn.nietGebruikt) return fout('g_alleen_folie', 'Niet gebruikt kan alleen bij folie.', 'keuze');
-      if (diam.length || pm !== null) return fout('diameters_bij_aantal', 'Bij dit product geef je een aantal, geen diameters of printmeters.', 'diameters');
+      if (diam.length || pm !== null || lijn.printmetersTermen != null) return fout('diameters_bij_aantal', 'Bij dit product geef je een aantal, geen diameters of printmeters.', 'diameters');
       if (aantal === null) return fout('aantal_leeg', 'Geef het aantal.', 'aantal');
       if (!isGeheel(aantal) || aantal <= 0) return fout('aantal_ongeldig', 'Het aantal moet een geheel getal groter dan 0 zijn.', 'aantal');
       if (aantal > c.aantalMax) return fout('aantal_te_groot', 'Het aantal mag hoogstens ' + c.aantalMax + ' zijn.', 'aantal');
@@ -376,6 +431,7 @@
     if (!b || typeof b !== 'object' || Array.isArray(b) || !Array.isArray(b.lijnen)) return fout('boeking_ongeldig', 'Boeking ongeldig.');
     if (typeof b.boekingsID !== 'string' || !/^[A-Za-z0-9_-]{8,80}$/.test(b.boekingsID)) return fout('boekingsid_ongeldig', 'BoekingsID ongeldig.');
     if (typeof b.initialen !== 'string' || !new RegExp(c.initialenPatroon).test(b.initialen)) return fout('initialen_ongeldig', 'Initialen: 2 tot 4 hoofdletters.');
+    if (b.bijPallet != null && !(isGeheel(b.bijPallet) && b.bijPallet >= 1 && b.bijPallet <= 9999)) return fout('bijpallet_ongeldig', 'Bij pallet: een palletnummer van 1 tot 9999.');
     if (!b.lijnen.length) return fout('geen_lijnen', 'Er is geen enkele lijn.');
     if (b.lijnen.length > c.maxLijnen) return fout('te_veel_lijnen', 'Te veel lijnen (hoogstens ' + c.maxLijnen + ').');
     for (var i = 0; i < b.lijnen.length; i++) {
@@ -588,13 +644,111 @@
     };
   }
 
+  /* ==================================================================
+     Voorgestelde pallet: een pallet in stock waar de nieuwe lijnen bij kunnen
+     ================================================================== */
+
+  /* "FO KLANT - 100MM Product" -> { klant: 'KLANT', breedte: 100 }. Geen patroon -> null.
+     KLANT = tussen het prefix (2 hoofdletters) en de eerste " - "; breedte = het getal met "mm" meteen daarna.
+     Alleen meteen na " - ": zo telt "247x122x136mm" (afmeting van een doos) niet als breedte. */
+  function klantBreedte(naam) {
+    var m = /^[A-Z]{2}[ -](.+?) - (.*)$/.exec(tekst(naam).replace(/\s+/g, ' ').trim());
+    var x = m && /^(\d+(?:[.,]\d+)?) ?mm/i.exec(m[2]);
+    if (!x || !m[1].trim()) return null;
+    return { klant: m[1].trim().toUpperCase(), breedte: Number(x[1].replace(',', '.')) };
+  }
+
+  /* Tot max pallets uit de stocklijst ([{pal, rij, producten}]): eerst zelfde product,
+     dan zelfde klant + breedte; binnen elke groep de nieuwste (hoogste rij) eerst. */
+  function palletVoorstellen(product, stock, max) {
+    // Zonder hoofdletters, zoals de opzoekingen in de Sheet: oudere rijen in Stock invoer hebben soms andere hoofdletters dan Odoo.
+    var eigen = klantBreedte(product), klein = tekst(product).toLowerCase(), exact = [], gelijk = [];
+    (Array.isArray(stock) ? stock : []).filter(function (p) { return p && isGeheel(p.pal) && Array.isArray(p.producten); })
+      .sort(function (a, b) { return (b.rij || 0) - (a.rij || 0); })
+      .forEach(function (p) {
+        if (p.producten.some(function (x) { return tekst(x).toLowerCase() === klein; })) { exact.push({ pal: p.pal, reden: 'zelfde product', product: product }); return; }
+        if (!eigen) return;
+        for (var i = 0; i < p.producten.length; i++) {
+          var k = klantBreedte(p.producten[i]);
+          if (k && k.klant === eigen.klant && k.breedte === eigen.breedte) {
+            gelijk.push({ pal: p.pal, reden: 'zelfde klant + ' + getalTekst(k.breedte) + ' mm', product: p.producten[i] });
+            return;
+          }
+        }
+      });
+    return exact.concat(gelijk).slice(0, max || 3);
+  }
+
+  /* Is versie v minstens min? Per getal: '1.10.0' is nieuwer dan '1.2.0'. */
+  function versieMinstens(v, min) {
+    var a = tekst(v).split('.'), b = tekst(min).split('.');
+    for (var i = 0; i < Math.max(a.length, b.length); i++) {
+      var x = parseInt(a[i], 10) || 0, y = parseInt(b[i], 10) || 0;
+      if (x !== y) return x > y;
+    }
+    return true;
+  }
+
+  /* ==================================================================
+     Wachtrij voor boekingen
+     ================================================================== */
+  // Codes waarbij het script zeker niets schreef met DEZE poging.
+  var DEFINITIEF = { unauthorized: 1, niet_ingesteld: 1, badsheet: 1, badheader: 1, nummers_op: 1, geen_sjabloonrij: 1, badaction: 1, badrequest: 1, geweigerd: 1,
+    pallet_niet_in_stock: 1, pallet_sscc_onbekend: 1 };
+  // Codes die het script pas geeft ná de herkenning van de boekingsID: de boeking staat zeker niet in de Sheet.
+  var NA_HERKENNING = { geweigerd: 1, nummers_op: 1, geen_sjabloonrij: 1, pallet_niet_in_stock: 1, pallet_sscc_onbekend: 1 };
+
+  // Wachttijd na de n-de mislukte poging: min, 2×min, 4×min, … tot max.
+  function wachttijd(pogingen, minMs, maxMs) {
+    var n = Math.max(1, Math.floor(Number(pogingen) || 1));
+    return Math.min(minMs * Math.pow(2, Math.min(n - 1, 30)), maxMs);
+  }
+
+  // Wat de wachtrij doet met het antwoord op een poging.
+  // misschienVoor: kwam een vorige poging misschien al aan?
+  // soort: 'geboekt', 'fout' (stopt, rood) of 'opnieuw' (later opnieuw, zelfde boekingsID).
+  function uitkomstBoeking(res, misschienVoor) {
+    if (res && res.ok === true && res.palNr != null) return { soort: 'geboekt', code: 'ok', misschienGeboekt: true };
+    var code = String((res && (res.code || res.error)) || 'server');
+    if (NA_HERKENNING[code]) return { soort: 'fout', code: code, misschienGeboekt: false };
+    // Deze poging schreef niets, maar een vorige onzekere poging kan wel aangekomen zijn.
+    if (DEFINITIEF[code]) return { soort: 'fout', code: code, misschienGeboekt: !!misschienVoor };
+    return { soort: 'opnieuw', code: code, misschienGeboekt: true };   // timeout, netwerk, server, bezig
+  }
+
+  // Boeking uit versie 1.0.x die nog verstuurd moest worden: naar de wachtrij. null = niets te doen.
+  function migreerBoeking(b) {
+    if (!b || typeof b !== 'object') return null;
+    var s = b.status;
+    if (!s || s === 'opbouw' || s === 'wacht' || s === 'fout') return null;
+    var out = JSON.parse(JSON.stringify(b));
+    if (s !== 'klaar' && s !== 'verzonden' && s !== 'boek' && s !== 'geweigerd') {
+      // Onbekende status (geen broncode van 1.0.x om na te kijken): zichtbaar in het rood en vergrendeld, nooit stil laten liggen.
+      out.status = 'fout'; out.misschienGeboekt = true; out.concept = null; out.volgendePoging = 0;
+      out.laatsteFout = { code: 'onbekend', reden: 'Boeking uit een oudere versie (status "' + s + '"). Misschien al geboekt: kijk de Sheet na' };
+      out.ingediend = b.ingediend || b.gewijzigd || b.aangemaakt || 0;
+      return out;
+    }
+    var defKlaar = s === 'klaar' && b.laatsteFout && DEFINITIEF[b.laatsteFout.code];
+    out.status = s === 'geweigerd' || defKlaar ? 'fout' : 'wacht';
+    out.misschienGeboekt = s === 'verzonden' || s === 'boek' || (s !== 'geweigerd' && !!b.misschienGeboekt);
+    if (out.status === 'wacht') out.laatsteFout = null;
+    out.ingediend = b.ingediend || b.gewijzigd || b.aangemaakt || 0;
+    out.concept = null;
+    out.volgendePoging = 0;
+    return out;
+  }
+
   return {
     DEFAULTS: DEFAULTS,
+    DEFINITIEF: DEFINITIEF, NA_HERKENNING: NA_HERKENNING,
+    wachttijd: wachttijd, uitkomstBoeking: uitkomstBoeking, migreerBoeking: migreerBoeking,
+    klantBreedte: klantBreedte, palletVoorstellen: palletVoorstellen, versieMinstens: versieMinstens,
     fold: fold, schoonTekst: schoonTekst, isFormuleTekst: isFormuleTekst,
     bereidProductenVoor: bereidProductenVoor, zoekProducten: zoekProducten, markeer: markeer,
     isStale: isStale, padPal: padPal,
     prefixVan: prefixVan, folieInfo: folieInfo, productType: productType,
-    parseGetal: parseGetal, parseDiameters: parseDiameters,
+    parseGetal: parseGetal, parseDiameters: parseDiameters, parsePrintmeters: parsePrintmeters, pmTekst: pmTekst,
     rondDiameter: rondDiameter, formatDiameterTekst: formatDiameterTekst, formatK: formatK,
     splitsLijn: splitsLijn, payloadLijn: payloadLijn,
     valideerLijn: valideerLijn, valideerBoeking: valideerBoeking,
