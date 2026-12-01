@@ -23,7 +23,7 @@
     diameterDecimalen: 2,
     maxDiameters: 10,             // per lijn in de Sheet (L..U)
     printmetersMax: 200000,
-    maxPmTermen: 10,              // printmeters als 5x2000+3x1500: hoogstens zoveel termen
+    maxPmTermen: 5,               // printmeters per rolformaat: hoogstens zoveel rijen (termen)
     aantalMax: 10000000,
     opmerkingMax: 200,
     maxLijnen: 30,
@@ -243,34 +243,26 @@
     return { ok: true, waarde: Number(s.replace(',', '.')) };
   }
 
-  /* Printmeters: "10000", "5x2000", "5x2000+3x1500", "2000+1500". Maalteken x, X, * of ×; spaties mogen.
-     Elk meterstuk volgt parseGetal (komma of punt, "1.500" is dubbelzinnig). Geeft het totaal en de termen;
-     termen = null bij één term zonder aantal (gewoon getal, zoals vroeger). De grenzen controleert valideerLijn. */
-  function parsePrintmeters(s, cfg) {
-    var c = withDefaults(cfg), t = tekst(s).replace(/\s+/g, '');
-    if (!/[+xX*×]/.test(t)) {   // gewoon getal: zoals vroeger
-      var g0 = parseGetal(t);
-      return g0.ok ? { ok: true, waarde: g0.waarde, termen: null } : g0;
-    }
-    var delen = t.split('+'), termen = [];
-    if (delen.length > c.maxPmTermen) return { ok: false, code: 'te_veel_termen' };
-    for (var i = 0; i < delen.length; i++) {
-      var m = /^(?:(\d+)[xX*×])?([^xX*×]+)$/.exec(delen[i]);
-      if (!m) return { ok: false, code: 'vorm' };
-      var g = parseGetal(m[2]);
-      if (!g.ok) return { ok: false, code: g.code === 'dubbelzinnig' ? 'dubbelzinnig' : 'vorm' };
-      var aantal = m[1] === undefined ? 1 : Number(m[1]);
-      if (aantal < 1 || g.waarde <= 0) return { ok: false, code: 'nul' };
-      termen.push({ aantal: aantal, meter: g.waarde });
-    }
-    return { ok: true, waarde: termenSom(termen), termen: termen.length === 1 && termen[0].aantal === 1 ? null : termen };
+  /* Printmeters als rijen per rolformaat: [{ meter, aantal }], meter null = nog leeg, aantal standaard 1.
+     Geeft het totaal en de termen zoals de lijn ze bewaart: termen = null bij één rij met aantal 1 (gewoon getal).
+     Een rij zonder meter telt niet mee; leegRij = de eerste zonder meter met een aantal groter dan 1 (anders -1). */
+  function rijenPm(rijen) {
+    var termen = [], leegRij = -1;
+    (rijen || []).forEach(function (r, i) {
+      if (r.meter == null) { if (r.aantal > 1 && leegRij < 0) leegRij = i; return; }
+      termen.push({ aantal: r.aantal, meter: r.meter });
+    });
+    if (!termen.length) return { waarde: null, termen: null, leegRij: leegRij };
+    return { waarde: termenSom(termen), termen: termen.length === 1 && termen[0].aantal === 1 ? null : termen, leegRij: leegRij };
   }
 
-  /* De termen terug als invoertekst: "5x2000+3x1500,5". */
-  function pmTekst(termen) {
-    return (termen || []).map(function (x) {
-      return (x.aantal === 1 ? '' : x.aantal + 'x') + String(x.meter).replace('.', ',');
-    }).join('+');
+  /* De rijen van een bewaarde lijn. Meer termen dan max (lijn uit 1.2.0): één rij met het totaal. */
+  function pmRijen(lijn, cfg) {
+    var tm = lijn && lijn.printmetersTermen, pm = lijn && typeof lijn.printmeters === 'number' ? lijn.printmeters : null;
+    if (Array.isArray(tm) && tm.length && tm.length <= withDefaults(cfg).maxPmTermen) {
+      return tm.map(function (x) { return { meter: x.meter, aantal: x.aantal }; });
+    }
+    return [{ meter: pm, aantal: 1 }];
   }
 
   /* Diameters lezen: "53,5-11,5", "51", "19 12", "16-" (streepje achteraan telt niet). */
@@ -401,10 +393,10 @@
         }
       }
       if (pm !== null && (!isGetal(pm) || pm <= 0)) return fout('printmeters_ongeldig', 'Printmeters moeten een getal groter dan 0 zijn.', 'printmeters');
-      if (pm !== null && pm > c.printmetersMax) return fout('printmeters_te_groot', 'Printmeters mogen hoogstens ' + c.printmetersMax + ' zijn.', 'printmeters');
+      if (pm !== null && pm > c.printmetersMax) return fout('printmeters_te_groot', 'Totaal printmeters (' + pm + ' m) mag hoogstens ' + c.printmetersMax + ' m zijn.', 'printmeters');
       var tm = lijn.printmetersTermen;
       if (tm !== undefined && tm !== null) {
-        var tf = fout('printmeters_termen', 'Printmeters: typ bv. 5x2000+3x1500 (hoogstens ' + c.maxPmTermen + ' termen).', 'printmeters');
+        var tf = fout('printmeters_termen', 'Printmeters: hoogstens ' + c.maxPmTermen + ' rolformaten, elk met een aantal van minstens 1 en een meter groter dan 0.', 'printmeters');
         if (!Array.isArray(tm) || !tm.length || tm.length > c.maxPmTermen || pm === null) return tf;
         for (i = 0; i < tm.length; i++) {
           if (!tm[i] || typeof tm[i] !== 'object' || !isGeheel(tm[i].aantal) || tm[i].aantal < 1 || !isGetal(tm[i].meter) || tm[i].meter <= 0) return tf;
@@ -748,7 +740,7 @@
     bereidProductenVoor: bereidProductenVoor, zoekProducten: zoekProducten, markeer: markeer,
     isStale: isStale, padPal: padPal,
     prefixVan: prefixVan, folieInfo: folieInfo, productType: productType,
-    parseGetal: parseGetal, parseDiameters: parseDiameters, parsePrintmeters: parsePrintmeters, pmTekst: pmTekst,
+    parseGetal: parseGetal, parseDiameters: parseDiameters, rijenPm: rijenPm, pmRijen: pmRijen,
     rondDiameter: rondDiameter, formatDiameterTekst: formatDiameterTekst, formatK: formatK,
     splitsLijn: splitsLijn, payloadLijn: payloadLijn,
     valideerLijn: valideerLijn, valideerBoeking: valideerBoeking,

@@ -17,12 +17,12 @@
    je per toestel in via het tandwiel (⚙). Zo staan ze nergens online.
    ====================================================================== */
 var CONFIG = {
-  APP_VERSION: "1.2.0",
+  APP_VERSION: "1.3.0",
 
   /* --- Opslag op het toestel ---------------------------------------- */
   STORAGE_PREFIX: "stockinvoer.",     // localStorage: stockinvoer.settings
   DB_NAME: "stockinvoer",             // IndexedDB
-  // De cache van de service worker heet "stockinvoer-v4" (zie sw.js).
+  // De cache van de service worker heet "stockinvoer-v5" (zie sw.js).
 
   /* --- Gegevens ophalen --------------------------------------------- */
   REFRESH_MINUTES: 10,                // zo vaak haalt de app de gegevens vanzelf opnieuw op
@@ -69,7 +69,7 @@ var CONFIG = {
   MAX_DIAMETERS: 10,                  // per lijn in de Sheet (L..U)
   MAX_DIAMETERS_INVOER: 50,           // per invoer; meer dan 10 = automatisch extra lijnen
   PRINTMETERS_MAX: 200000,
-  MAX_PM_TERMEN: 10,                  // printmeters als 5x2000+3x1500: hoogstens zoveel termen
+  MAX_PM_TERMEN: 5,                   // printmeters: hoogstens zoveel rolformaten (rijen)
   AANTAL_MAX: 10000000,
   OPMERKING_MAX: 200,
   MAX_LIJNEN: 30,
@@ -183,11 +183,21 @@ var CONFIG = {
   .voorstel:empty { display: none; }
   .velden { display: grid; gap: 6px; margin-top: 6px; }
   .veld { border: 2px solid #444; border-radius: 8px; padding: 3px 8px 5px; cursor: pointer; }
-  .veld .lbl { font-size: clamp(12px, 3.7vw, 19px); font-weight: 700; color: #bdbdbd; }
+  .veld .lbl, .pmblok .lbl { font-size: clamp(12px, 3.7vw, 19px); font-weight: 700; color: #bdbdbd; }
   .veld .waarde { font-size: clamp(18px, 5.6vw, 32px); font-weight: 900; min-height: 1.2em; line-height: 1.2; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
   .veld .waarde .ph { color: #6a6a6a; font-weight: 500; font-size: .8em; }
   .veld.actief { border-color: #ffd500; background: #1a1a1a; }
   .veld.actief .lbl { color: #ffd500; }
+  /* Printmeters: een rij per rolformaat (meter per rol, aantal rollen, −), + naast de laatste rij: geen extra hoogte */
+  .pmblok { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) 48px 68px; gap: 4px; align-items: stretch; }
+  .pmblok > .lbl, .pmblok > .pmuitleg { grid-column: 1 / -1; }
+  .pmblok .pmm { grid-column: 1; }
+  .pmblok .pma { grid-column: 2; }
+  .pmblok .pmmin { grid-column: 3; min-height: 44px; border-radius: 8px; background: #333; color: #fff; font-size: clamp(22px, 6vw, 34px); font-weight: 900; }
+  .pmblok .pmmin:active { background: #ffd500; color: #000; }
+  .pmblok .veld .waarde .eh { color: #bdbdbd; font-weight: 700; font-size: .6em; margin-left: .25em; }
+  .pmblok .pmplus { grid-column: 4; margin-left: 20px;   /* 24px weg van −: met een handschoen raak je anders de verkeerde */ min-height: 44px; padding: 0; display: flex; align-items: center; justify-content: center; color: #ffd500; font-weight: 900; font-size: clamp(22px, 6vw, 34px); border-style: dashed; }
+  .pmuitleg { font-size: clamp(13px, 3.8vw, 20px); font-weight: 700; color: #ffd500; font-variant-numeric: tabular-nums; }
   .chips { display: flex; flex-wrap: wrap; gap: 4px; }
   .chip { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 40px; background: #fff; color: #000; border-radius: 6px; padding: 0 9px; font-weight: 900; cursor: pointer; }   /* groot genoeg om op te tikken */
   .chip.typen { background: transparent; color: #ffd500; border: 2px dashed #ffd500; cursor: default; }
@@ -244,11 +254,7 @@ var CONFIG = {
   #inlbl:empty { display: none; }
   #in { flex: 1 1 auto; min-width: 0; font: inherit; font-size: clamp(18px, 6vw, 34px); padding: 4px 8px; background: #000; color: #fff; border: 0; outline: 0; caret-color: #ffd500; border-radius: 0; }
   #in::placeholder { color: #8a8a8a; font-weight: 500; }
-  #kbd, #f .teken { flex: 0 0 auto; font-size: clamp(18px, 6vw, 34px); padding: 0 12px; background: #333; }
-  #f .teken { color: #ffd500; font-weight: 900; border-right: 2px solid #000; }
-  #f .teken[hidden] { display: none; }
-  .veld .pmuitleg { font-size: clamp(13px, 3.8vw, 20px); font-weight: 700; color: #ffd500; font-variant-numeric: tabular-nums; }
-  .veld .pmuitleg.onvolledig { color: #9a9a9a; font-weight: 500; }
+  #kbd { flex: 0 0 auto; font-size: clamp(18px, 6vw, 34px); padding: 0 12px; background: #333; }
   #kbd.on { background: #ffd500; color: #000; }
   body[data-scr=keuze] #f, body[data-scr=pallet] #f, body[data-scr=lijnen] #f { display: none; }
 
@@ -285,7 +291,7 @@ var CONFIG = {
     #state { font-size: clamp(14px, 3vw, 24px); }
     #fresh { font-size: clamp(13px, 2.8vw, 22px); }
     #net { font-size: clamp(11px, 2.2vw, 16px); }
-    #in, #kbd, #f .teken { font-size: clamp(16px, 3.4vw, 24px); }
+    #in, #kbd { font-size: clamp(16px, 3.4vw, 24px); }
     #actions button { min-height: 38px; font-size: clamp(11px, 2.2vw, 18px); }
     #actions button .k { display: inline; font-size: inherit; margin-right: 4px; }
     .titel { font-size: min(6vw, 12vh); }
@@ -378,8 +384,6 @@ var CONFIG = {
   <input id="in" type="text" inputmode="none" enterkeyhint="done" maxlength="80"
          autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
          placeholder="" aria-label="Invoer">
-  <button type="button" id="bMaal" class="teken" aria-label="Maal" hidden>×</button>
-  <button type="button" id="bPlus" class="teken" aria-label="Plus" hidden>+</button>
   <button type="button" id="kbd" aria-label="Schermtoetsenbord aan/uit">⌨</button>
 </form>
 
@@ -813,18 +817,41 @@ var CONFIG = {
 
   var GEEN_DATA_TEKST = 'Nog geen gegevens: druk ' + K_VERVERS + ' met verbinding, of open ⚙.';
 
-  // De velden per soort product, in volgorde.
-  function velden(lijn) { return lijn && lijn.type === 'folie' ? ['diam', 'pm', 'opm'] : ['aantal', 'opm']; }
+  // De velden van het concept, in volgorde (Enter en ↑↓). Folie: per rolformaat "m0" (meter per rol) en "a0" (aantal rollen),
+  // dan "plus" (+ naast de laatste rij, 24px van −: een rolformaat erbij; alleen met ↑↓ of tikken, Enter slaat het over).
+  function velden(c) {
+    var l = c && c.lijn;
+    if (!l || l.type !== 'folie') return ['aantal', 'opm'];
+    var vs = ['diam'];
+    pmRijenVan(c).forEach(function (r, i) { vs.push('m' + i, 'a' + i); });
+    if (c.rijen.length < CONFIG.MAX_PM_TERMEN) vs.push('plus');
+    return vs.concat('opm');
+  }
+  // Rij en soort van een printmeterveld: "m1" = { m: true, i: 1 }; null voor de andere velden.
+  function pmVeld(v) { var x = /^([ma])(\d)$/.exec(v || ''); return x && { m: x[1] === 'm', i: Number(x[2]) }; }
+  // De rijen per rolformaat staan op het concept; een concept uit 1.2.0 heeft ze nog niet.
+  // Meer termen dan nu mag (1.2.0): één rij met het totaal, en de lijn volgt die rij.
+  function pmRijenVan(c) {
+    if (Array.isArray(c.rijen)) return c.rijen;
+    c.rijen = L.pmRijen(c.lijn, LOGIC_CFG);
+    if (c.lijn.printmetersTermen && c.lijn.printmetersTermen.length > CONFIG.MAX_PM_TERMEN) zetPm(c.lijn, c.rijen);
+    return c.rijen;
+  }
   function veldInfo(v, lijn) {
     if (v === 'diam') return { lbl: 'Diameters onvolledige rollen (cm)', kort: 'Diameter', ph: 'diameter in cm + Enter', num: true, max: 60 };
-    if (v === 'pm') return { lbl: 'Printmeters volledige rollen (m)', kort: 'Printmeters', ph: 'm of 5x2000+3x1500 (mag leeg)', num: true, max: 160 };
+    if (v === 'plus') return { lbl: '+ rolformaat', kort: '+ Rolformaat', ph: 'Enter = rij erbij', num: true, max: 0 };
+    var pv = pmVeld(v);
+    if (pv && pv.m) return { lbl: 'Meter per rol', kort: 'Meter/rol', ph: 'meter per rol + Enter', num: true, max: 12 };
+    if (pv) return { lbl: 'Aantal rollen', kort: 'Rollen', ph: '1 + Enter', num: true, max: 6 };
     if (v === 'aantal') return { lbl: 'Aantal ' + ((lijn && lijn.eenheid) || CONFIG.EENHEID_STANDAARD), kort: 'Aantal', ph: 'aantal + Enter', num: true, max: 12 };
     return { lbl: 'Opmerking (mag leeg)', kort: 'Opmerking', ph: 'tekst + Enter (mag leeg)', num: false, max: CONFIG.OPMERKING_MAX };
   }
   // Tekst van een veld zoals ze in het invoerveld komt bij het openen ervan.
-  function veldTekst(v, lijn) {
+  // Aantal rollen 1 blijft leeg (de standaard): anders wordt een getypte 5 "15".
+  function veldTekst(v, c) {
+    var lijn = c && c.lijn, pv = pmVeld(v);
     if (!lijn) return '';
-    if (v === 'pm') return lijn.printmetersTermen ? L.pmTekst(lijn.printmetersTermen) : invulTekst(lijn.printmeters);
+    if (pv) { var r = pmRijenVan(c)[pv.i] || {}; return pv.m ? invulTekst(r.meter) : (r.aantal === 1 ? '' : invulTekst(r.aantal)); }
     if (v === 'aantal') return invulTekst(lijn.aantal);
     if (v === 'opm') return lijn.opmerking || '';
     return '';
@@ -877,8 +904,6 @@ var CONFIG = {
     $('inlbl').textContent = lbl;
     inp.placeholder = ph;
     inp.maxLength = max;
-    // × en + om te tikken: het toetsenbord van de Keyence of "decimal" op Android heeft ze misschien niet.
-    $('bMaal').hidden = $('bPlus').hidden = !(S.scr === 'hoev' && c && c.veld === 'pm');
     applyInputMode();
   }
 
@@ -1125,8 +1150,9 @@ var CONFIG = {
         l.voorstel = { pal: v.pal, palTekst: v.palTekst, datum: v.datum, kTekst: v.kTekst, parseFout: v.parseFout, rij: v.rij };
       } else geenVoorstel = true;
     }
-    c.veld = velden(l)[0];
-    inp.value = veldTekst(c.veld, l);
+    c.rijen = null;
+    c.veld = velden(c)[0];
+    inp.value = veldTekst(c.veld, c);
     signal('tik');
     gaNaar('hoev');
     if (geenVoorstel) info('Geen voorstel gevonden', 'Meet de rollen.', 2500);
@@ -1137,9 +1163,9 @@ var CONFIG = {
   function voorlopigeLijn() {
     var c = concept(), l = kopie(c.lijn), t = inp.value, p;
     if (c.veld === 'diam' && t.trim()) { p = L.parseDiameters(t); if (p.ok) l.diameters = l.diameters.concat(p.diameters); }
-    else if (c.veld === 'pm') {
-      p = L.parsePrintmeters(t, LOGIC_CFG);
-      if (p.ok || p.code === 'leeg') { l.printmeters = p.ok ? p.waarde : null; l.printmetersTermen = p.ok ? p.termen : null; }
+    else if (pmVeld(c.veld)) {
+      var w = pmWaarde(c.veld, t);
+      if (w.ok) { var rijen = kopie(pmRijenVan(c)); rijen[pmVeld(c.veld).i][pmVeld(c.veld).m ? 'meter' : 'aantal'] = w.waarde; zetPm(l, rijen); }
     }
     else if (c.veld === 'aantal') { p = L.parseGetal(t, { geheel: true }); l.aantal = p.ok ? p.waarde : (p.code === 'leeg' ? null : l.aantal); }
     return l;
@@ -1159,14 +1185,50 @@ var CONFIG = {
                               : 'Pas aan of bewaar met ' + K_LIJN + '.');
     } else if (l.nietGebruikt) vs.textContent = 'Geen voorstel gevonden. Meet de rollen.';
 
-    var box = $('velden');
+    var box = $('velden'), pmBlok = null;
     box.textContent = '';
-    velden(l).forEach(function (v) {
-      var vi = veldInfo(v, l), actief = c.veld === v;
+    velden(c).forEach(function (v) {
+      var vi = veldInfo(v, l), actief = c.veld === v, pv = pmVeld(v);
+      if (pv || v === 'plus') {
+        if (!pmBlok) {
+          pmBlok = el('div', 'pmblok'); pmBlok.id = 'vPm';
+          pmBlok.appendChild(el('div', 'lbl', 'Printmeters volledige rollen (m)'));
+          box.appendChild(pmBlok);
+        }
+        if (v === 'plus') {
+          var plus = el('div', 'veld pmplus' + (actief ? ' actief' : ''), '+');
+          plus.id = 'vPlus'; plus.setAttribute('role', 'button'); plus.setAttribute('aria-label', 'Rolformaat toevoegen');
+          plus.addEventListener('click', voegRijToe);
+          pmBlok.appendChild(plus);
+          return;
+        }
+        var rij = c.rijen[pv.i], cel = el('div', 'veld ' + (pv.m ? 'pmm' : 'pma') + (actief ? ' actief' : ''));
+        cel.id = (pv.m ? 'vM' : 'vA') + pv.i;
+        cel.setAttribute('aria-label', vi.lbl + ' (rij ' + (pv.i + 1) + ')');
+        var w = el('div', 'waarde'), txt = actief ? inp.value : pv.m ? invulTekst(rij.meter) : String(rij.aantal);
+        if (txt) w.appendChild(document.createTextNode(txt));
+        else w.appendChild(el('span', 'ph', pv.m ? (actief ? 'meter' : 'leeg') : '1'));
+        w.appendChild(el('span', 'eh', pv.m ? 'm/rol' : Number(txt || 1) === 1 ? 'rol' : 'rollen'));
+        cel.appendChild(w);
+        cel.addEventListener('click', function () { wisselVeld(v); });
+        pmBlok.appendChild(cel);
+        if (!pv.m && pv.i > 0) {
+          var min = el('button', 'pmmin', '−');
+          min.type = 'button'; min.setAttribute('aria-label', 'Rij ' + (pv.i + 1) + ' weg');
+          min.addEventListener('pointerdown', function (e) { e.preventDefault(); });   // focus blijft in het invoerveld
+          min.addEventListener('click', function (e) { e.stopPropagation(); hideFlash(); verwijderRij(pv.i); keepFocus(); });
+          pmBlok.appendChild(min);
+        }
+        return;
+      }
+      if (v === 'opm' && pmBlok) {
+        var pl = voorlopigeLijn();
+        if (pl.printmetersTermen) pmBlok.appendChild(el('div', 'pmuitleg', pmUitleg(pl)));
+      }
       var d = el('div', 'veld' + (actief ? ' actief' : '') + (v === 'diam' || v === 'opm' ? ' breed' : ''));
-      d.id = { diam: 'vDiam', pm: 'vPm', aantal: 'vAantal', opm: 'vOpm' }[v];
+      d.id = { diam: 'vDiam', aantal: 'vAantal', opm: 'vOpm' }[v];
       d.appendChild(el('div', 'lbl', vi.lbl));
-      var w = el('div', 'waarde');
+      var w2 = el('div', 'waarde');
       if (v === 'diam') {
         var chips = el('div', 'chips');
         l.diameters.forEach(function (dm, i) {
@@ -1177,24 +1239,17 @@ var CONFIG = {
         });
         if (actief && inp.value) chips.appendChild(el('span', 'chip typen', inp.value));
         if (!l.diameters.length && !(actief && inp.value)) chips.appendChild(el('span', 'ph', actief ? 'typ een diameter en druk Enter' : 'geen'));
-        w.appendChild(chips);
+        w2.appendChild(chips);
       } else {
-        var txt = actief ? inp.value : veldTekst(v, l);
-        if (txt) w.textContent = txt;
-        else w.appendChild(el('span', 'ph', actief ? vi.ph : (v === 'opm' || v === 'pm' ? 'leeg' : '—')));
+        var txt2 = actief ? inp.value : veldTekst(v, c);
+        if (txt2) w2.textContent = txt2;
+        else w2.appendChild(el('span', 'ph', actief ? vi.ph : (v === 'opm' ? 'leeg' : '—')));
       }
-      d.appendChild(w);
-      if (v === 'pm') {
-        var pl = actief ? voorlopigeLijn() : l;
-        if (pl.printmetersTermen) d.appendChild(el('div', 'pmuitleg', pmUitleg(pl)));
-        else if (actief && !L.parsePrintmeters(inp.value, LOGIC_CFG).ok && inp.value.trim()) d.appendChild(el('div', 'pmuitleg onvolledig', 'Onvolledig: het totaal telt dit nog niet.'));
-      }
+      d.appendChild(w2);
       d.addEventListener('click', function () { wisselVeld(v); });
       box.appendChild(d);
     });
 
-    // Zonder focus (Keyence) toont het invoerveld anders het begin: toon het einde, waar je typt.
-    if (document.activeElement !== inp) inp.scrollLeft = inp.scrollWidth;
     var calcBox = $('calc'), infoBox = $('calcInfo'), warn = [];
     calcBox.textContent = ''; infoBox.textContent = '';
     if (REFCALC) {
@@ -1258,10 +1313,19 @@ var CONFIG = {
     return !r.ok && r.veld === veld ? r.reden : null;
   }
   var PARSE_TEKST = {
-    pm: { geen_getal: 'Printmeters moeten een getal groter dan 0 zijn.', dubbelzinnig: 'Typ printmeters zonder punt of komma voor de duizendtallen.',
-          vorm: 'Typ bv. 5x2000+3x1500.', nul: 'Aantal en meter moeten groter dan 0 zijn.', te_veel_termen: 'Hoogstens ' + CONFIG.MAX_PM_TERMEN + ' termen (bv. 5x2000+3x1500).' },
+    pm: { geen_getal: 'Meter per rol: een getal groter dan 0.', dubbelzinnig: 'Typ de meter zonder punt of komma voor de duizendtallen.' },
     aantal: { geen_geheel: 'Het aantal moet een geheel getal zijn, zonder punt of komma.', geen_getal: 'Het aantal moet een geheel getal groter dan 0 zijn.' }
   };
+  // Getypte waarde van een printmeterveld: meter per rol (leeg = null) of aantal rollen (leeg = 1).
+  function pmWaarde(v, t) {
+    var pv = pmVeld(v), p = pv.m ? L.parseGetal(t) : L.parseGetal(t, { geheel: true });
+    if (!p.ok && p.code === 'leeg') return { ok: true, waarde: pv.m ? null : 1 };
+    if (!p.ok) return { ok: false, tekst: PARSE_TEKST[pv.m ? 'pm' : 'aantal'][p.code] || 'Geen geldig getal.' };
+    if (pv.m ? p.waarde <= 0 : p.waarde < 1) return { ok: false, tekst: pv.m ? 'Meter per rol moet groter dan 0 zijn.' : 'Aantal rollen: minstens 1.' };
+    return { ok: true, waarde: p.waarde };
+  }
+  // Totaal en termen van de lijn uit de rijen.
+  function zetPm(l, rijen) { var x = L.rijenPm(rijen); l.printmeters = x.waarde; l.printmetersTermen = x.termen; }
 
   // Neemt de tekst van het invoerveld over in het actieve veld. false = fout (al gemeld).
   function neemVeldOver() {
@@ -1281,17 +1345,26 @@ var CONFIG = {
       inp.value = '';
       return true;
     }
-    if (c.veld === 'pm' || c.veld === 'aantal') {
-      var naam = c.veld === 'pm' ? 'printmeters' : 'aantal';
-      p = c.veld === 'pm' ? L.parsePrintmeters(t, LOGIC_CFG) : L.parseGetal(t, { geheel: true });
-      if (!p.ok && p.code === 'leeg') { l[naam] = null; if (c.veld === 'pm') l.printmetersTermen = null; return true; }
-      if (!p.ok) { fout(c.veld === 'pm' ? 'Printmeters ongeldig' : 'Aantal ongeldig', (PARSE_TEKST[c.veld] || {})[p.code] || 'Geen geldig getal.'); return false; }
-      var wz = {}; wz[naam] = p.waarde;
-      if (c.veld === 'pm') { wz.diameters = []; wz.printmetersTermen = p.termen; }
-      r = veldFout(wz, naam);
-      if (r) { fout(c.veld === 'pm' ? 'Printmeters' : 'Aantal', r); return false; }
-      l[naam] = p.waarde;
-      if (c.veld === 'pm') l.printmetersTermen = p.termen;
+    var pv = pmVeld(c.veld);
+    if (pv) {
+      var w = pmWaarde(c.veld, t);
+      if (!w.ok) { fout(pv.m ? 'Meter ongeldig' : 'Aantal rollen ongeldig', w.tekst); return false; }
+      var rijen = kopie(pmRijenVan(c)), wz = { diameters: [] };
+      rijen[pv.i][pv.m ? 'meter' : 'aantal'] = w.waarde;
+      zetPm(wz, rijen);
+      r = veldFout(wz, 'printmeters');
+      if (r) { fout('Niet geldig', r); return false; }
+      c.rijen = rijen; zetPm(l, rijen);
+      return true;
+    }
+    if (c.veld === 'plus') return true;
+    if (c.veld === 'aantal') {
+      p = L.parseGetal(t, { geheel: true });
+      if (!p.ok && p.code === 'leeg') { l.aantal = null; return true; }
+      if (!p.ok) { fout('Aantal ongeldig', PARSE_TEKST.aantal[p.code] || 'Geen geldig getal.'); return false; }
+      r = veldFout({ aantal: p.waarde }, 'aantal');
+      if (r) { fout('Aantal', r); return false; }
+      l.aantal = p.waarde;
       return true;
     }
     // Opmerking
@@ -1306,8 +1379,26 @@ var CONFIG = {
     if (!c || S.scr !== 'hoev' || c.veld === v) return;
     if (!neemVeldOver()) return;
     c.veld = v;
-    inp.value = veldTekst(v, c.lijn);
+    inp.value = veldTekst(v, c);
     zetInvoer(); renderHoev(); bewaarStraks(); keepFocus();
+  }
+  // +: een lege rij erbij (aantal 1), het meterveld wordt actief.
+  function voegRijToe() {
+    var c = concept();
+    if (!c || S.scr !== 'hoev' || pmRijenVan(c).length >= CONFIG.MAX_PM_TERMEN || !neemVeldOver()) return;
+    c.rijen.push({ meter: null, aantal: 1 });
+    c.veld = 'm' + (c.rijen.length - 1); inp.value = '';
+    zetInvoer(); renderHoev(); bewaarStraks(); keepFocus();
+  }
+  // − (vanaf rij 2): de rij weg, het aantal van de rij erboven wordt actief. Wat in die rij getypt stond, gaat mee weg.
+  function verwijderRij(i) {
+    var c = concept(), pv = c && pmVeld(c.veld);
+    if (!c || S.scr !== 'hoev' || i < 1 || !pmRijenVan(c)[i]) return;
+    if (!(pv && pv.i === i) && !neemVeldOver()) return;
+    c.rijen.splice(i, 1);
+    zetPm(c.lijn, c.rijen);
+    c.veld = 'a' + (i - 1); inp.value = veldTekst(c.veld, c);
+    zetInvoer(); renderHoev(); bewaarStraks();
   }
   function wijzigChip(i) {
     var c = concept();
@@ -1333,11 +1424,12 @@ var CONFIG = {
       if (neemVeldOver()) { signal('tik'); renderHoev(); bewaarStraks(); }
       return;
     }
+    if (c.veld === 'plus') { voegRijToe(); return; }
     if (!neemVeldOver()) return;
-    var vs = velden(c.lijn), i = vs.indexOf(c.veld);
+    var vs = velden(c).filter(function (v) { return v !== 'plus'; }), i = vs.indexOf(c.veld);
     if (i >= vs.length - 1) { bewaarLijn(); return; }   // laatste veld: lijn bewaren
     c.veld = vs[i + 1];
-    inp.value = veldTekst(c.veld, c.lijn);
+    inp.value = veldTekst(c.veld, c);
     zetInvoer(); renderHoev(); bewaarStraks();
   }
 
@@ -1358,13 +1450,19 @@ var CONFIG = {
     return volgende(0);
   }
 
-  var VELD_VAN = { diameters: 'diam', printmeters: 'pm', aantal: 'aantal', opmerking: 'opm' };
+  var VELD_VAN = { diameters: 'diam', printmeters: 'm0', aantal: 'aantal', opmerking: 'opm' };
   var bezigBewaren = false;
   function bewaarLijn() {
     var c = concept();
     if (!c || bezigBewaren) return;
     if (!neemVeldOver()) return;
     if (!CTX) { fout('Geen gegevens', GEEN_DATA_TEKST); return; }
+    var leeg = c.lijn.type === 'folie' ? L.rijenPm(pmRijenVan(c)).leegRij : -1;
+    if (leeg >= 0) {   // aantal rollen zonder meter: niet stil laten vallen
+      fout('Lijn niet bewaard', 'Rij ' + (leeg + 1) + ': geef de meter per rol.');
+      c.veld = 'm' + leeg; inp.value = ''; zetInvoer(); renderHoev();
+      return;
+    }
     var lijn = kopie(c.lijn);
     delete lijn.deel; delete lijn.delen;
     // Eerst de vaste regels (zelfde als het script), per deel van maximaal 10 diameters.
@@ -1374,7 +1472,7 @@ var CONFIG = {
       if (!r.ok) {
         fout('Lijn niet bewaard', r.reden);
         var v = VELD_VAN[r.veld];
-        if (v && velden(c.lijn).indexOf(v) >= 0 && v !== c.veld) { c.veld = v; inp.value = veldTekst(v, c.lijn); zetInvoer(); renderHoev(); }
+        if (v && velden(c).indexOf(v) >= 0 && v !== c.veld) { c.veld = v; inp.value = veldTekst(v, c); zetInvoer(); renderHoev(); }
         return;
       }
     }
@@ -1408,7 +1506,7 @@ var CONFIG = {
     if (!c) { gaNaar('lijnen'); return; }
     if (c.index != null) {
       var orig = S.boeking.lijnen[c.index];
-      var gewijzigd = JSON.stringify(c.lijn) !== JSON.stringify(orig) || inp.value !== veldTekst(c.veld, c.lijn);
+      var gewijzigd = JSON.stringify(c.lijn) !== JSON.stringify(orig) || inp.value !== veldTekst(c.veld, c);
       var weg = function () { S.boeking.concept = null; inp.value = ''; gaNaar('lijnen'); };
       if (!gewijzigd) { weg(); return; }
       vraag('Wijzigingen niet bewaren?', 'De wijzigingen aan deze lijn gaan verloren.', { ja: 'Niet bewaren', nee: 'Terug', gevaar: true })
@@ -1418,6 +1516,7 @@ var CONFIG = {
     var terug = function () {
       var l = c.lijn;
       l.diameters = []; l.printmeters = null; l.printmetersTermen = null; l.aantal = null; l.opmerking = ''; l.voorstel = null; l.bevestigd = [];
+      c.rijen = null;
       l.nietGebruikt = false; l.nieuw = false;
       c.veld = null; inp.value = '';
       gaNaar('keuze');
@@ -1501,8 +1600,9 @@ var CONFIG = {
     if (!l) return;
     var lk = kopie(l);
     if (!Array.isArray(lk.bevestigd)) lk.bevestigd = [];
-    b.concept = { index: i, lijn: lk, veld: velden(lk)[0], tekst: '' };
-    inp.value = veldTekst(b.concept.veld, lk);
+    b.concept = { index: i, lijn: lk, veld: null, tekst: '', rijen: null };
+    b.concept.veld = velden(b.concept)[0];
+    inp.value = veldTekst(b.concept.veld, b.concept);
     gaNaar('hoev');
   }
   function verwijderLijn(i) {
@@ -1928,7 +2028,7 @@ var CONFIG = {
     else if (S.scr === 'pallet') { S.sel.pallet = Math.max(0, Math.min(palletOpties().length - 1, S.sel.pallet + d)); renderPallet(); }
     else if (S.scr === 'keuze') { S.sel.keuze = Math.max(0, Math.min(keuzes().length - 1, S.sel.keuze + d)); renderKeuze(); }
     else if (S.scr === 'lijnen') { var m = S.boeking ? S.boeking.lijnen.length : 0; if (!m) return; S.sel.lijnen = Math.max(0, Math.min(m - 1, S.sel.lijnen + d)); renderLijnen(); }
-    else if (S.scr === 'hoev') { var c = concept(); if (!c) return; var vs = velden(c.lijn), i = vs.indexOf(c.veld) + d; if (i >= 0 && i < vs.length) wisselVeld(vs[i]); }
+    else if (S.scr === 'hoev') { var c = concept(); if (!c) return; var vs = velden(c), i = vs.indexOf(c.veld) + d; if (i >= 0 && i < vs.length) wisselVeld(vs[i]); }
   }
   function scrollSel(sel) { var e = document.querySelector(sel); if (e && e.scrollIntoView) { try { e.scrollIntoView({ block: 'nearest' }); } catch (x) {} } }
 
@@ -2118,8 +2218,15 @@ var CONFIG = {
       return;
     }
     if (!heeftInvoer()) return;
-    if (e.key === 'Backspace' && S.scr === 'hoev' && concept() && concept().veld === 'diam' && inp.value === '') {
-      e.preventDefault(); verwijderLaatsteChip(); return;
+    if (e.key === 'Backspace' && S.scr === 'hoev' && concept() && inp.value === '') {
+      var bv = concept().veld, bp = pmVeld(bv);
+      if (bv === 'diam') { e.preventDefault(); verwijderLaatsteChip(); return; }
+      // Leeg meterveld vanaf rij 2: de rij weg. Niet bij een ingehouden toets: wie een getal wist, verliest anders de rij.
+      if (bp && bp.m && bp.i > 0) { e.preventDefault(); if (!e.repeat) verwijderRij(bp.i); return; }
+    }
+    // Op "+" verdwijnt een getypt teken anders stil.
+    if (S.scr === 'hoev' && concept() && concept().veld === 'plus' && e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault(); fout('+ Rolformaat', 'Enter = rolformaat erbij, ↓ = opmerking.'); return;
     }
     // Staat de focus niet in het invoerveld, dan het teken zelf toevoegen.
     if (document.activeElement !== inp) {
@@ -2172,15 +2279,6 @@ var CONFIG = {
   }
   setInputMode((settings.kbd || CONFIG.INPUT_MODE) === 'text', false);
   bindButton('kbd', function () { setInputMode(!manualKeyboard, true); });
-  function voegTekenIn(t) {
-    var c = concept();
-    if (S.scr !== 'hoev' || !c || c.veld !== 'pm' || inp.value.length >= inp.maxLength) return;
-    if (document.activeElement === inp && typeof inp.selectionStart === 'number') inp.setRangeText(t, inp.selectionStart, inp.selectionEnd, 'end');
-    else inp.value += t;
-    opInvoer();
-  }
-  bindButton('bMaal', function () { voegTekenIn('×'); });
-  bindButton('bPlus', function () { voegTekenIn('+'); });
   bindButton('bVervers', ververs);
   bindButton('bLijn', opLijn);
   bindButton('bBoek', opBoek);
@@ -2333,10 +2431,11 @@ var CONFIG = {
       var c = b.concept;
       if (!Array.isArray(c.lijn.diameters)) c.lijn.diameters = [];
       if (!Array.isArray(c.lijn.bevestigd)) c.lijn.bevestigd = [];
-      if (velden(c.lijn).indexOf(c.veld) < 0) c.veld = velden(c.lijn)[0];
+      // Concept uit 1.2.0: veld "pm" bestaat niet meer; de half getypte tekst hoort bij geen enkel veld.
+      if (velden(c).indexOf(c.veld) < 0) { c.veld = velden(c)[0]; c.tekst = null; }
     }
     if (stap !== 'prod' && stap !== 'pallet' && stap !== 'keuze' && stap !== 'hoev' && stap !== 'lijnen') stap = b.lijnen.length ? 'lijnen' : 'prod';
-    if (stap === 'hoev') inp.value = typeof b.concept.tekst === 'string' ? b.concept.tekst : veldTekst(b.concept.veld, b.concept.lijn);
+    if (stap === 'hoev') inp.value = typeof b.concept.tekst === 'string' ? b.concept.tekst : veldTekst(b.concept.veld, b.concept);
     else inp.value = '';
     gaNaar(stap, stil);
   }
