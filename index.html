@@ -17,7 +17,7 @@
    je per toestel in via het tandwiel (⚙). Zo staan ze nergens online.
    ====================================================================== */
 var CONFIG = {
-  APP_VERSION: "1.5.0",
+  APP_VERSION: "1.6.0",
 
   /* --- Opslag op het toestel ---------------------------------------- */
   STORAGE_PREFIX: "stockinvoer.",     // localStorage: stockinvoer.settings
@@ -1904,7 +1904,7 @@ var CONFIG = {
     var GEEN = { k: 'geen', t: 'Geen automatisch label: druk af in BarTender' };
     if (r.antwoord && r.antwoord.label === false) return GEEN;   // het script maakte geen opdracht (1.6.0+)
     var s = (REF.labels || {})[r.boekingsID];
-    if (!s) return REF.fetchedAt < r.tijd ? { k: 'wacht', t: 'Label gaat vanzelf naar de printer (1 tot 5 minuten)', sinds: r.tijd } : GEEN;
+    if (!s) return REF.fetchedAt < r.tijd ? { k: 'wacht', t: 'Label gaat vanzelf naar de printer', sinds: r.tijd } : GEEN;
     if (s.st === 'klaar') return { k: 'klaar', t: 'Label naar de printer om ' + timeText(s.tk) };
     if (s.st === 'fout') return { k: 'fout', t: 'Label niet afgedrukt: ' + (s.r || 'onbekende fout') };
     // Ligt de printwacht stil, dan maakt niemand er een fout van: de app zegt het zelf.
