@@ -17,7 +17,7 @@
    je per toestel in via het tandwiel (⚙). Zo staan ze nergens online.
    ====================================================================== */
 var CONFIG = {
-  APP_VERSION: "1.3.0",
+  APP_VERSION: "1.5.0",
 
   /* --- Opslag op het toestel ---------------------------------------- */
   STORAGE_PREFIX: "stockinvoer.",     // localStorage: stockinvoer.settings
@@ -177,6 +177,7 @@ var CONFIG = {
   button.keuze small { display: block; font-size: clamp(12px, 3.6vw, 20px); font-weight: 500; color: #333; margin-left: 1.5em; }
   button.keuze.sel { background: #ffd500; box-shadow: inset 0 0 0 4px #000; }
   #pallets button.keuze small { margin-left: 0; overflow-wrap: anywhere; }   /* geen sneltoetsnummer */
+  #pallets button.keuze small.inhoud { color: #555; }
 
   /* Hoeveelheid */
   .voorstel { margin-top: 6px; padding: 4px 8px; border-radius: 6px; background: #333; font-size: clamp(13px, 4vw, 20px); font-weight: 700; line-height: 1.2; }
@@ -237,6 +238,9 @@ var CONFIG = {
   .rijitem.fout .pal { color: #ff6b6b; }
   .rijitem.fout .sub { color: #ffd0d0; }
   .rijitem.kies { cursor: pointer; }
+  .rijitem .lbl { font-size: clamp(12px, 3.7vw, 19px); font-weight: 700; color: #bdbdbd; overflow-wrap: anywhere; }
+  .rijitem .lbl.klaar { color: #b8f0c6; }
+  .rijitem .lbl.fout { color: #ff6b6b; }
   .rijitem.sel { box-shadow: inset 0 0 0 3px #ffd500; border-radius: 6px; }
 
   /* Bevestiging / fout over het hoofdvlak (Palletscan) */
@@ -1066,7 +1070,14 @@ var CONFIG = {
   function palletOpties() {
     var c = concept(), out = [{ t: 'Nieuwe pallet', s: 'Nieuw palletnummer en nieuw label.', pal: null }];
     ((c && c.voorstellen) || []).forEach(function (v) {
-      out.push({ t: 'Bij pallet ' + L.padPal(v.pal), s: v.reden + ' · ' + v.product, pal: v.pal });
+      // Locatie en inhoud alleen met script 1.7.0 of nieuwer (loc ontbreekt dan in de stocklijst).
+      var p = ((REF && REF.stock) || []).filter(function (x) { return x.pal === v.pal; })[0] || {};
+      var inhoud = typeof p.loc === 'string' ? (p.producten || []).map(function (n, i) {
+        var a = (p.aantallen || [])[i];
+        return n + (typeof a === 'number' ? ' (' + fmtStuks(a) + ')' : '');
+      }).join(' · ') : '';
+      out.push({ t: 'Bij pallet ' + L.padPal(v.pal) + (typeof p.loc === 'string' ? ' · ' + (p.loc || 'geen locatie') : ''),
+        s: v.reden + ' · ' + v.product, i: inhoud ? 'Op de pallet: ' + inhoud : '', pal: v.pal });
     });
     return out;
   }
@@ -1129,6 +1140,7 @@ var CONFIG = {
       if (nummers) b.appendChild(el('span', 'nr', String(i + 1)));
       b.appendChild(document.createTextNode(k.t));
       b.appendChild(el('small', '', k.s));
+      if (k.i) b.appendChild(el('small', 'inhoud', k.i));
       b.addEventListener('click', function () { kies(i); });
       box.appendChild(b);
     });
@@ -1884,6 +1896,41 @@ var CONFIG = {
     e.textContent = p.join(' ');
     e.className = RIJ.fout.length ? 'rood' : RIJ.wacht.length ? 'oranje' : '';
   }
+  // Het label van een nieuwe pallet (script met PRINT_KEY): de stand bij de laatste verversing.
+  // k: wacht | klaar | fout (tikken = opnieuw) of geen (geen opdracht bij het script: met de hand afdrukken).
+  var LABEL_MAX_WACHT_MS = 30 * 60000;   // = PRINT_MAX_WACHT_MS in Code.gs
+  function labelStand(r) {
+    if (bijgezet(r) || !REF || !REF.printAan) return null;
+    var GEEN = { k: 'geen', t: 'Geen automatisch label: druk af in BarTender' };
+    if (r.antwoord && r.antwoord.label === false) return GEEN;   // het script maakte geen opdracht (1.6.0+)
+    var s = (REF.labels || {})[r.boekingsID];
+    if (!s) return REF.fetchedAt < r.tijd ? { k: 'wacht', t: 'Label gaat vanzelf naar de printer (1 tot 5 minuten)', sinds: r.tijd } : GEEN;
+    if (s.st === 'klaar') return { k: 'klaar', t: 'Label naar de printer om ' + timeText(s.tk) };
+    if (s.st === 'fout') return { k: 'fout', t: 'Label niet afgedrukt: ' + (s.r || 'onbekende fout') };
+    // Ligt de printwacht stil, dan maakt niemand er een fout van: de app zegt het zelf.
+    var sinds = s.t || r.tijd;
+    if (Date.now() - sinds > LABEL_MAX_WACHT_MS) return { k: 'fout', t: 'Label na 30 minuten niet afgedrukt: druk af in BarTender, en kijk de printwacht na' };
+    return { k: 'wacht', t: 'Label wacht tot de Sheet klaar is', sinds: sinds };
+  }
+  var herdrukBezig = {};
+  function herdruk(r) {
+    var url = endpoint(), key = sleutel();
+    vraag('Label opnieuw afdrukken?', 'Pallet ' + L.padPal(r.palNr) + '\nSSCC ' + (r.sscc || ''), { ja: 'Afdrukken', nee: 'Terug' }).then(function (ja) {
+      if (!ja) return;
+      if (!url || !key) { fout('Niet afgedrukt', 'Geen adres of sleutel: open ⚙'); return; }
+      // Twee keer tikken mag geen twee extra labels geven.
+      if (herdrukBezig[r.boekingsID]) { info('Even geduld', 'Het label is al gevraagd', 1500); return; }
+      herdrukBezig[r.boekingsID] = true;
+      postJson(url, { key: key, action: 'herdruk', boekingsID: r.boekingsID }, CONFIG.FETCH_TIMEOUT_MS).then(function (res) {
+        if (res && res.ok) {
+          if (REF && res.label) { REF.labels = REF.labels || {}; REF.labels[r.boekingsID] = res.label; }
+          info('Label gaat opnieuw naar de printer', 'Pallet ' + L.padPal(r.palNr), 2500);
+          renderRij();
+        } else fout('Niet opnieuw afgedrukt', res && res.reden ? res.reden : foutTekst(String((res && res.code) || 'server')));   // busy: niets probeert opnieuw, dus de eigen tekst
+      }, function (e) { fout('Niet opnieuw afgedrukt', foutTekst(e && e.name === 'AbortError' ? 'timeout' : 'network')); })
+        .then(function () { delete herdrukBezig[r.boekingsID]; });
+    });
+  }
   function bijgezet(rec) { return !!(rec && rec.antwoord && rec.antwoord.bijgezet); }
   function korteNaam(b) {
     var l = Array.isArray(b.lijnen) ? b.lijnen : [];
@@ -1906,6 +1953,13 @@ var CONFIG = {
       try { hv = l0 ? lijnHoeveelheid(l0, true) : ''; } catch (e) { hv = ''; }
       t.appendChild(el('div', 'sub', ['F4 ' + timeText(r.ingediend || r.tijd), r.initialen, korteNaam(r), hv].filter(Boolean).join(' · ')));
       if (bijgezet(r)) t.appendChild(el('div', 'wat', 'Bijgezet op pallet ' + L.padPal(r.palNr) + ', geen nieuw label'));
+      var lb = labelStand(r);
+      if (lb && lb.k === 'geen') t.appendChild(el('div', 'lbl', lb.t));
+      else if (lb) {
+        t.appendChild(el('div', 'lbl ' + lb.k, lb.t + ' · tik = opnieuw afdrukken'));
+        d.classList.add('kies');
+        d.addEventListener('click', function () { herdruk(r); });
+      }
       d.appendChild(t);
       var w = waarschuwingenVan(r);
       if (w.length) { var ul = el('ul', 'warn'); vulWarn(ul, w); d.appendChild(ul); }
@@ -2118,7 +2172,9 @@ var CONFIG = {
           id: 'data', fetchedAt: Date.now(), versie: res.versie || '', producten: res.producten, folie: res.folie,
           laminaat: Array.isArray(res.laminaat) ? res.laminaat : [], nietGebruikt: res.nietGebruikt || {},
           nummers: res.nummers || {}, waarschuwingen: Array.isArray(res.waarschuwingen) ? res.waarschuwingen : [],
-          stock: Array.isArray(res.stock) ? res.stock : null   // pallets in stock (script 1.2.0+), voor de voorgestelde pallet
+          stock: Array.isArray(res.stock) ? res.stock : null,   // pallets in stock (script 1.2.0+), voor de voorgestelde pallet
+          printAan: res.printAan === true,   // script 1.6.0+ met PRINT_KEY: het label komt vanzelf uit BarTender
+          labels: res.labels && typeof res.labels === 'object' ? res.labels : {}
         };
         zetRef(rec);
         bewaarRefRec(rec).then(function () { storageOk = true; meld('ref'); renderNet(); }, function () { storageOk = false; renderNet(); });
@@ -2143,7 +2199,11 @@ var CONFIG = {
   // Oud genoeg om opnieuw op te halen?
   function maybeFetch() {
     if (document.hidden || loading || retryTimer) return;
-    if (!REF || Date.now() - REF.fetchedAt >= refreshMs() || wanted) haalOp(false);
+    if (!REF || Date.now() - REF.fetchedAt >= (labelWacht() ? 60000 : refreshMs()) || wanted) haalOp(false);
+  }
+  // Een label van het laatste half uur wacht nog: elke minuut verversen, zodat "naar de printer" of een fout snel verschijnt.
+  function labelWacht() {
+    return RIJ.geboekt.some(function (r) { var l = labelStand(r); return l && l.k === 'wacht' && Date.now() - l.sinds < LABEL_MAX_WACHT_MS + 5 * 60000; });
   }
 
   // F1: gegevens ophalen en de wachtrij meteen opnieuw proberen.
