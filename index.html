@@ -17,7 +17,7 @@
    je per toestel in via het tandwiel (⚙). Zo staan ze nergens online.
    ====================================================================== */
 var CONFIG = {
-  APP_VERSION: "1.7.1",
+  APP_VERSION: "1.7.2",
 
   /* --- Opslag op het toestel ---------------------------------------- */
   STORAGE_PREFIX: "stockinvoer.",     // localStorage: stockinvoer.settings
@@ -1075,8 +1075,10 @@ var CONFIG = {
       var inhoud = typeof p.loc === 'string' ? (p.producten || []).map(function (n, i) {
         return n + hoeveelheidOpPallet(p, i, n);
       }).join(' · ') : '';
-      out.push({ t: 'Bij pallet ' + L.padPal(v.pal) + (typeof p.loc === 'string' ? ' · ' + (p.loc || 'geen locatie') : ''),
-        s: v.reden + ' · ' + v.product, i: inhoud ? 'Op de pallet: ' + inhoud : '', pal: v.pal });
+      // Titel: nummer, plaats en reden. Daaronder alleen wat op de pallet staat (ouder script zonder inhoud: het product).
+      out.push({ t: 'Bij pallet ' + L.padPal(v.pal) + (typeof p.loc === 'string' ? ' · ' + (p.loc || 'geen locatie') : '') +
+          ' · ' + v.reden.charAt(0).toUpperCase() + v.reden.slice(1),
+        s: inhoud ? 'Op de pallet: ' + inhoud : v.product, pal: v.pal });
     });
     return out;
   }
