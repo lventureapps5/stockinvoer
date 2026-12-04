@@ -8,7 +8,7 @@
  * zichtbaar vanaf de tweede start na de update, en nooit half.
  * Verzendingen naar Google gaan nooit via deze cache.
  */
-var CACHE = 'stockinvoer-v11';
+var CACHE = 'stockinvoer-v12';
 var SHELL = ['./', './index.html', './invoerlogic.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 function fetchShell() {

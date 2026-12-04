@@ -17,7 +17,7 @@
    je per toestel in via het tandwiel (⚙). Zo staan ze nergens online.
    ====================================================================== */
 var CONFIG = {
-  APP_VERSION: "1.7.2",
+  APP_VERSION: "1.8.0",
 
   /* --- Opslag op het toestel ---------------------------------------- */
   STORAGE_PREFIX: "stockinvoer.",     // localStorage: stockinvoer.settings
@@ -289,6 +289,9 @@ var CONFIG = {
   #cJa { background: #0a8f2e; color: #fff; }
   #cJa.gevaar { background: #d00000; }
   #cNee { background: #bdbdbd; color: #000; }
+  #cAlt { display: none; background: #0b5cad; color: #fff; }
+  #confirm .knoppen.drie #cAlt { display: block; }
+  #confirm .knoppen.drie #cNee { grid-column: 1 / -1; }
 
   /* Liggend toestel met weinig hoogte: alles kleiner */
   @media (orientation: landscape) and (max-height: 500px) {
@@ -409,6 +412,7 @@ var CONFIG = {
     <div id="confirmText"></div>
     <div class="knoppen">
       <button type="button" id="cJa"><span class="k">Enter</span><span class="t">Ja</span></button>
+      <button type="button" id="cAlt"><span class="k">F2</span><span class="t"></span></button>
       <button type="button" id="cNee"><span class="k">F8</span><span class="t">Nee</span></button>
     </div>
   </div>
@@ -774,7 +778,7 @@ var CONFIG = {
   }
 
   /* ------------------------------------------------------------------
-     Vraag met twee antwoorden: Enter = Ja, F8 = Nee.
+     Vraag met twee antwoorden: Enter = Ja, F8 = Nee. Met opts.alt een derde: F2, antwoord 'alt'.
      Zolang de vraag openstaat, slikt de app alle andere toetsen.
      ------------------------------------------------------------------ */
   var vraagRij = [], vraagHuidig = null;
@@ -793,6 +797,8 @@ var CONFIG = {
     $('cJa').lastChild.textContent = vraagHuidig.opts.ja || 'Ja';
     $('cNee').lastChild.textContent = vraagHuidig.opts.nee || 'Nee';
     $('cJa').classList.toggle('gevaar', !!vraagHuidig.opts.gevaar);
+    $('cAlt').lastChild.textContent = vraagHuidig.opts.alt || '';
+    $('cAlt').parentNode.classList.toggle('drie', !!vraagHuidig.opts.alt);
     $('confirm').className = 'on';
   }
   function beantwoord(ja) {
@@ -800,7 +806,7 @@ var CONFIG = {
     if (!v) return;
     vraagHuidig = null;
     $('confirm').className = '';
-    v.resolve(!!ja);
+    v.resolve(ja === 'alt' ? 'alt' : !!ja);
     setTimeout(toonVraag, 0);
   }
 
@@ -1712,6 +1718,13 @@ var CONFIG = {
       : bij ? 'De lijnen gaan in de wachtrij en komen op pallet ' + bij + '. Geen nieuw palletnummer, geen nieuw label.'
       : 'De pallet gaat in de wachtrij. Het palletnummer verschijnt na enkele seconden op WIE MEET?.';
     var titel = vergrendeld() ? 'Opnieuw versturen?' : bij ? nl + ' bijzetten op pallet ' + bij + '?' : 'Pallet met ' + nl + ' boeken?';
+    // Nieuwe pallet met automatisch label (script 1.9.3+): enkel het palletlabel, of ook de productlabels (velden a–j).
+    if (!vergrendeld() && !bij && REF && REF.printAan && L.versieMinstens(REF.versie, '1.9.3')) {
+      vraag(titel, tekst + '\n\nWelke labels afdrukken?', { ja: 'Palletlabel + productlabels', alt: 'Enkel palletlabel', nee: 'Nee' })
+        .then(function (ja) { if (ja && S.boeking === b) { b.enkelPalletlabel = ja === 'alt'; inWachtrij(b); } });
+      return;
+    }
+    if (!vergrendeld()) delete b.enkelPalletlabel;   // geen keuze (bijzetten, afdrukken uit): geen oude keuze meesturen
     vraag(titel, tekst, { ja: 'Boek', nee: 'Nee' })
       .then(function (ja) { if (ja && S.boeking === b) inWachtrij(b); });
   }
@@ -1825,6 +1838,7 @@ var CONFIG = {
       initialen: b.initialen, appVersie: CONFIG.APP_VERSION, lijnen: payloads(b)
     };
     if (b.bijPallet) req.bijPallet = b.bijPallet;
+    if (b.enkelPalletlabel === true) req.enkelPalletlabel = true;
     renderRij();
     bewaarAls(b, 'wacht', oud).then(function (ok) {
       if (!ok) return null;   // intussen geopend of verwijderd (ander venster): niet versturen
@@ -1843,7 +1857,7 @@ var CONFIG = {
     var u = L.uitkomstBoeking(res, voor), klaar;
     if (u.soort === 'geboekt') {
       klaar = bewaarGeboektRec({ boekingsID: b.boekingsID, tijd: Date.now(), ingediend: b.ingediend || null, initialen: b.initialen,
-        palNr: res.palNr, sscc: res.sscc, bijPallet: b.bijPallet || null, lijnen: kopie(b.lijnen), antwoord: res });
+        palNr: res.palNr, sscc: res.sscc, bijPallet: b.bijPallet || null, enkelPalletlabel: b.enkelPalletlabel === true, lijnen: kopie(b.lijnen), antwoord: res });
       // Bijzetten gevraagd, maar het script maakte een nieuwe pallet (bv. teruggezet naar een ouder script): dit mag niemand missen.
       if (b.bijPallet && !(res.bijgezet && res.palNr === b.bijPallet)) {
         fout('Niet bijgezet op pallet ' + L.padPal(b.bijPallet), 'Het werd pallet ' + L.padPal(res.palNr) + ': een nieuwe pallet. Kleef een nieuw label.');
@@ -1964,7 +1978,7 @@ var CONFIG = {
       var lb = labelStand(r);
       if (lb && lb.k === 'geen') t.appendChild(el('div', 'lbl', lb.t));
       else if (lb) {
-        t.appendChild(el('div', 'lbl ' + lb.k, lb.t + ' · tik = opnieuw afdrukken'));
+        t.appendChild(el('div', 'lbl ' + lb.k, lb.t + (r.enkelPalletlabel ? ' (enkel palletlabel)' : '') + ' · tik = opnieuw afdrukken'));
         d.classList.add('kies');
         d.addEventListener('click', function () { herdruk(r); });
       }
@@ -2254,11 +2268,12 @@ var CONFIG = {
       else if (/^F\d+$/.test(e.key)) e.preventDefault();
       return;
     }
-    // Open vraag: alleen Enter (Ja) en F8 (Nee) tellen.
+    // Open vraag: alleen Enter (Ja), F8 (Nee) en bij een derde knop F2 tellen.
     if (vraagHuidig) {
       stop(e);
       if (e.repeat) return;
       if (e.key === 'Enter') beantwoord(true);
+      else if (vraagHuidig.opts.alt && keyMatches(e, CONFIG.KEYS_LIJN)) beantwoord('alt');
       else if (keyMatches(e, CONFIG.KEYS_ANNULEER)) beantwoord(false);
       return;
     }
@@ -2353,11 +2368,13 @@ var CONFIG = {
   bindButton('bAnnuleer', opAnnuleer);
   bindButton('cJa', function () { beantwoord(true); });
   bindButton('cNee', function () { beantwoord(false); });
+  bindButton('cAlt', function () { beantwoord('alt'); });
   $('bVervers').firstChild.textContent = K_VERVERS;
   $('bLijn').firstChild.textContent = K_LIJN;
   $('bBoek').firstChild.textContent = K_BOEK;
   $('bAnnuleer').firstChild.textContent = K_ANNULEER;
   $('cNee').firstChild.textContent = K_ANNULEER;
+  $('cAlt').firstChild.textContent = K_LIJN;
 
   /* ------------------------------------------------------------------
      Instellingen per toestel
