@@ -643,6 +643,11 @@
   /* "FO KLANT - 100MM Product" -> { klant: 'KLANT', breedte: 100 }. Geen patroon -> null.
      KLANT = tussen het prefix (2 hoofdletters) en de eerste " - "; breedte = het getal met "mm" meteen daarna.
      Alleen meteen na " - ": zo telt "247x122x136mm" (afmeting van een doos) niet als breedte. */
+  // Klant = het stuk tussen de prefix en de eerste " - " (hoofdletters genegeerd); null zonder dat patroon.
+  function klantVan(naam) {
+    var m = /^[A-Z]{2}[ -](.+?) - /.exec(tekst(naam).replace(/\s+/g, ' ').trim());
+    return m && m[1].trim() ? m[1].trim().toUpperCase() : null;
+  }
   function klantBreedte(naam) {
     var m = /^[A-Z]{2}[ -](.+?) - (.*)$/.exec(tekst(naam).replace(/\s+/g, ' ').trim());
     var x = m && /^(\d+(?:[.,]\d+)?) ?mm/i.exec(m[2]);
@@ -651,24 +656,27 @@
   }
 
   /* Tot max pallets uit de stocklijst ([{pal, rij, producten}]): eerst zelfde product,
-     dan zelfde klant + breedte; binnen elke groep de nieuwste (hoogste rij) eerst. */
+     dan zelfde klant + breedte, dan zelfde klant; binnen elke groep de nieuwste (hoogste rij) eerst. */
   function palletVoorstellen(product, stock, max) {
     // Zonder hoofdletters, zoals de opzoekingen in de Sheet: oudere rijen in Stock invoer hebben soms andere hoofdletters dan Odoo.
-    var eigen = klantBreedte(product), klein = tekst(product).toLowerCase(), exact = [], gelijk = [];
+    var eigen = klantBreedte(product), klant = klantVan(product), klein = tekst(product).toLowerCase(), exact = [], gelijk = [], zelfdeKlant = [];
     (Array.isArray(stock) ? stock : []).filter(function (p) { return p && isGeheel(p.pal) && Array.isArray(p.producten); })
       .sort(function (a, b) { return (b.rij || 0) - (a.rij || 0); })
       .forEach(function (p) {
         if (p.producten.some(function (x) { return tekst(x).toLowerCase() === klein; })) { exact.push({ pal: p.pal, reden: 'zelfde product', product: product }); return; }
-        if (!eigen) return;
-        for (var i = 0; i < p.producten.length; i++) {
+        if (!klant) return;
+        if (eigen) for (var i = 0; i < p.producten.length; i++) {
           var k = klantBreedte(p.producten[i]);
           if (k && k.klant === eigen.klant && k.breedte === eigen.breedte) {
             gelijk.push({ pal: p.pal, reden: 'zelfde klant + ' + getalTekst(k.breedte) + ' mm', product: p.producten[i] });
             return;
           }
         }
+        for (var j = 0; j < p.producten.length; j++) {
+          if (klantVan(p.producten[j]) === klant) { zelfdeKlant.push({ pal: p.pal, reden: 'zelfde klant', product: p.producten[j] }); return; }
+        }
       });
-    return exact.concat(gelijk).slice(0, max || 3);
+    return exact.concat(gelijk, zelfdeKlant).slice(0, max || 3);
   }
 
   /* Is versie v minstens min? Per getal: '1.10.0' is nieuwer dan '1.2.0'. */
@@ -735,7 +743,7 @@
     DEFAULTS: DEFAULTS,
     DEFINITIEF: DEFINITIEF, NA_HERKENNING: NA_HERKENNING,
     wachttijd: wachttijd, uitkomstBoeking: uitkomstBoeking, migreerBoeking: migreerBoeking,
-    klantBreedte: klantBreedte, palletVoorstellen: palletVoorstellen, versieMinstens: versieMinstens,
+    klantVan: klantVan, klantBreedte: klantBreedte, palletVoorstellen: palletVoorstellen, versieMinstens: versieMinstens,
     fold: fold, schoonTekst: schoonTekst, isFormuleTekst: isFormuleTekst,
     bereidProductenVoor: bereidProductenVoor, zoekProducten: zoekProducten, markeer: markeer,
     isStale: isStale, padPal: padPal,

@@ -17,7 +17,7 @@
    je per toestel in via het tandwiel (⚙). Zo staan ze nergens online.
    ====================================================================== */
 var CONFIG = {
-  APP_VERSION: "1.6.0",
+  APP_VERSION: "1.7.1",
 
   /* --- Opslag op het toestel ---------------------------------------- */
   STORAGE_PREFIX: "stockinvoer.",     // localStorage: stockinvoer.settings
@@ -170,7 +170,7 @@ var CONFIG = {
   .treffer.sel { background: #262626; box-shadow: inset 4px 0 0 #ffd500, inset 0 0 0 2px #ffd500; }
   .meer { padding: 10px 8px; color: #ff9800; font-weight: 700; font-size: clamp(13px, 4vw, 22px); }
 
-  /* Soort lijn */
+  /* Type inboeking */
   .keuzes { display: grid; gap: 8px; margin-top: 8px; }
   button.keuze { min-height: clamp(58px, 15vw, 96px); border-radius: 8px; background: #fff; color: #000; font-size: clamp(18px, 5.6vw, 36px); font-weight: 900; text-align: left; padding: 4px 12px; line-height: 1.1; }
   button.keuze .nr { display: inline-block; min-width: 1.5em; color: #666; }
@@ -928,7 +928,7 @@ var CONFIG = {
   function renderTop() {
     var n = S.boeking ? S.boeking.lijnen.length : 0;
     var st = {
-      init: 'NIEUWE PALLET', prod: 'PRODUCT KIEZEN', pallet: 'NIEUW OF BIJZETTEN?', keuze: 'SOORT LIJN', hoev: 'HOEVEELHEID',
+      init: 'NIEUWE PALLET', prod: 'PRODUCT KIEZEN', pallet: 'NIEUW OF BIJZETTEN?', keuze: 'TYPE INBOEKING', hoev: 'HOEVEELHEID',
       lijnen: 'PALLET · ' + n + (n === 1 ? ' LIJN' : ' LIJNEN')
     }[S.scr] || 'STOCKINVOER';
     // Vooraan: de kopbalk kapt af op een smal scherm.
@@ -1065,7 +1065,7 @@ var CONFIG = {
   // Alleen met script 1.2.0 of nieuwer: een ouder script negeert bijPallet en geeft een nieuw nummer.
   function palletVoorstellen(naam) {
     if (!REF || !Array.isArray(REF.stock) || !L.versieMinstens(REF.versie, '1.2.0')) return [];
-    return L.palletVoorstellen(naam, REF.stock, 3);
+    return L.palletVoorstellen(naam, REF.stock, 5);
   }
   function palletOpties() {
     var c = concept(), out = [{ t: 'Nieuwe pallet', s: 'Nieuw palletnummer en nieuw label.', pal: null }];
@@ -1073,13 +1073,19 @@ var CONFIG = {
       // Locatie en inhoud alleen met script 1.7.0 of nieuwer (loc ontbreekt dan in de stocklijst).
       var p = ((REF && REF.stock) || []).filter(function (x) { return x.pal === v.pal; })[0] || {};
       var inhoud = typeof p.loc === 'string' ? (p.producten || []).map(function (n, i) {
-        var a = (p.aantallen || [])[i];
-        return n + (typeof a === 'number' ? ' (' + fmtStuks(a) + ')' : '');
+        return n + hoeveelheidOpPallet(p, i, n);
       }).join(' · ') : '';
       out.push({ t: 'Bij pallet ' + L.padPal(v.pal) + (typeof p.loc === 'string' ? ' · ' + (p.loc || 'geen locatie') : ''),
         s: v.reden + ' · ' + v.product, i: inhoud ? 'Op de pallet: ' + inhoud : '', pal: v.pal });
     });
     return out;
+  }
+  // Folie in meter (som van AU, script 1.9.2+), de rest in stuks met de eenheid (som van AQ). Geen getal: niets.
+  function hoeveelheidOpPallet(p, i, naam) {
+    var m = (p.meters || [])[i], a = (p.aantallen || [])[i];
+    var pt = L.productType(naam, REF ? REF.folie : {}, LOGIC_CFG);
+    if (pt.type === 'folie') return typeof m === 'number' ? ' (' + fmtStuks(m) + ' m)' : typeof a === 'number' ? ' (' + fmtStuks(a) + ' stuks)' : '';
+    return typeof a === 'number' ? ' (' + fmtStuks(a) + ' ' + pt.eenheid + ')' : '';
   }
   function renderPallet() {
     var c = concept();
@@ -1101,13 +1107,13 @@ var CONFIG = {
     gaNaar('keuze');
   }
 
-  /* --- Soort lijn: gewoon / nieuw / niet gebruikt -------------------- */
+  /* --- Type inboeking: gewoon / nieuw / niet gebruikt -------------------- */
   function keuzes() {
     var c = concept(), out = [
-      { k: 'gewoon', t: 'Gewoon', s: 'Gemeten of geteld, zonder vinkje.' },
+      { k: 'gewoon', t: 'Gebruikt en terug uit productie', s: 'Gemeten of geteld, zonder vinkje.' },
       { k: 'nieuw', t: 'Nieuw toegekomen', s: 'Kolom "Nieuw toegekomen" = WAAR.' }
     ];
-    if (c && c.lijn.type === 'folie') out.push({ k: 'niet', t: 'Folie niet gebruikt', s: 'Stelt de waarden van de vernietigde pallet voor.' });
+    if (c && c.lijn.type === 'folie') out.push({ k: 'niet', t: 'Niet gebruikt in productie', s: 'Stelt de waarden van de vernietigde pallet voor.' });
     return out;
   }
   function vulProdKop(node, lijn) {
